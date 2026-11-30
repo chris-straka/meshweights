@@ -143,12 +143,12 @@ evidence: [`docs/pick-and-bands.md`](docs/pick-and-bands.md).
 `--skintokens` adds the ML candidate: SkinTokens weights for the input's
 own skeleton (`skintokens skin` via `$SKINTOKENS_BIN` or `PATH`, ~20 s on
 an Apple M4; opt-in, so default runs stay byte-deterministic).
-Blender's automatic weights (bone heat) and external voxel weights on
-the input's own skeleton can be passed as candidates the same way:
-`bench/blender_weights.py IN OUT --method heat|voxel` creates them (heat
+Blender's automatic weights (bone heat) on
+the input's own skeleton can be passed as a candidate the same way:
+`bench/blender_weights.py IN OUT --method heat` creates them (heat
 is bound at ten times the size, since it binds nothing on a small
 figure), and `--candidate OUT` evaluates them. On test casts, heat and
-voxel alone tear roughly twice as much, while winning regions on four of
+voxel weights alone tore roughly twice as much, while winning regions on four of
 ten rigs as candidates ([`docs/archive/review-2026-11-13.md`](docs/archive/review-2026-11-13.md), round 3).
 On a body whose fused legs were separated in mesh space (an external unfuse
 pass recording `extras.unfuse` in the GLB; see "Legs that share one shell"

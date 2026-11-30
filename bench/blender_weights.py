@@ -1,20 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Rebind a rigged GLB's skin on its own skeleton with Blender's automatic
-weights (bone heat) or rigforge's geodesic voxel weights, for scoring them
+weights (bone heat), for scoring them
 beside the route's weights (bench only; the weights go back onto the
 original file with `examples/put_weights`).
 
     Blender --background --factory-startup --python bench/blender_weights.py -- \
-        IN.glb OUT.glb --method heat|voxel [--rigforge PATH/TO/rigforge/rigforge]
+        IN.glb OUT.glb --method heat
 
 Only DEF- bones deform when the skeleton has any. A skinned mesh that heat
 leaves without weights (it can't solve every shell) gets the nearest
-weighted vertex's weights, as rigforge's auto_rig does; a mesh that voxel
-can't bind falls back to heat. Prints one line per mesh.
+weighted vertex's weights. Prints one line per mesh.
 """
 
-import importlib.util
-import os
 import sys
 
 import bpy
@@ -28,15 +25,7 @@ def args():
     a = sys.argv[sys.argv.index("--") + 1 :]
     src, out = a[0], a[1]
     method = a[a.index("--method") + 1] if "--method" in a else "heat"
-    rf = a[a.index("--rigforge") + 1] if "--rigforge" in a else None
-    return src, out, method, rf
-
-
-def load_voxel(rf):
-    spec = importlib.util.spec_from_file_location("rf_voxel", os.path.join(rf, "weights", "voxel.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return src, out, method
 
 
 def fill_unassigned(obj, names):
@@ -104,8 +93,8 @@ def heat(obj, arm):
 
 def envelope_heat(obj, arm):
     """Heat on a closed voxel remesh of the mesh, its weights moved back
-    by nearest face (rigforge's auto_rig does the same when heat finds
-    no solution on a mesh of stacked or self-crossing shells)."""
+    by nearest face (used when heat finds no solution on a mesh of
+    stacked or self-crossing shells)."""
     env = obj.copy()
     env.data = obj.data.copy()
     env.modifiers.clear()
@@ -144,7 +133,7 @@ def envelope_heat(obj, arm):
 
 
 def main():
-    src, out, method, rf = args()
+    src, out, method = args()
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=src)
     arms = [o for o in bpy.data.objects if o.type == "ARMATURE"]
@@ -158,19 +147,10 @@ def main():
             b.use_deform = b.name.startswith("DEF-")
     names = {b.name for b in bones if b.use_deform}
     skinned = [o for o in bpy.data.objects if o.type == "MESH" and any(m.type == "ARMATURE" for m in o.modifiers) and len(o.vertex_groups)]
-    vox = load_voxel(rf) if method == "voxel" else None
     for obj in skinned:
         before, after = merge(obj)
         print(f"blender_weights: {obj.name}: {before} -> {after} verts after joining seams")
         how = method
-        if vox is not None:
-            try:
-                assignment, _ = vox.bind_weights(obj, arm, sorted(names))
-                vox.apply_weights(obj, assignment)
-                vox.ensure_armature_modifier(obj, arm)
-            except Exception as e:  # a mesh voxel can't bind: heat
-                print(f"blender_weights: {obj.name}: voxel failed ({str(e)[:120]}); heat instead")
-                how = "heat"
         if how == "heat":
             try:
                 heat(obj, arm)
