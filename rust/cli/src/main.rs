@@ -50,10 +50,12 @@ CHECK:
   the surface inside failing findings) and each finding as an area, named
   by part and side: cloth moving with a bone it doesn't belong to
   (wrong_bone), a limb's surface not following the limb (not_following),
-  a stiff part (belt, buckle, pouch, plate) bending (stiff_bends), a limb
-  passing through another (limb_through; a warning in the poses, whose full
-  bends poke), stretch past 3.5x, collapse, bleed, visible speckle. Amounts
-  are for a body 1.75 m tall. The 0-100 score follows as the older measure.
+  a stiff part (belt, buckle, pouch, plate) bending (stiff_bends), a small
+  loose part (a lace's bow) coming away from what it sits on (adrift), a
+  limb passing through another (limb_through; a warning in the poses, whose
+  full bends poke), stretch past 3.5x, collapse, bleed, visible speckle.
+  Amounts are for a body 1.75 m tall. The 0-100 score follows as the older
+  measure.
   Bone roles come from the skeleton's structure, not bone names.
   --motion <glb>   play this rig's clips on the checked rig,
                    put on by bone role (nothing is written); default: the

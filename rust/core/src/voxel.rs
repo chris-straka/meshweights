@@ -1465,6 +1465,46 @@ fn sample_vertex(graph: &CutCellGraph, dist: &[f32], v: usize, cap: f32) -> f32 
     d_graph.min(d_smooth).min(cap)
 }
 
+/// The mesh's shells: its vertices grouped by shared edges.
+pub fn mesh_shells(model: &Model) -> Vec<Vec<u32>> {
+    let nv = model.nverts();
+    let mut seen = vec![false; nv];
+    let mut shells: Vec<Vec<u32>> = Vec::new();
+    for s in 0..nv {
+        if seen[s] {
+            continue;
+        }
+        seen[s] = true;
+        let mut st = vec![s];
+        let mut vs = Vec::new();
+        while let Some(v) = st.pop() {
+            vs.push(v as u32);
+            for &u in &model.adj[v] {
+                if !seen[u as usize] {
+                    seen[u as usize] = true;
+                    st.push(u as usize);
+                }
+            }
+        }
+        shells.push(vs);
+    }
+    shells
+}
+
+/// A shell this small beside the whole mesh is a part on the body, not
+/// the body: under 3% of the vertices.
+pub fn small_shell(len: usize, nv: usize) -> bool {
+    len * 33 < nv
+}
+
+/// Small loose parts of the body's own mesh: small shells with no vertex
+/// of a named piece or a rigid part (those have their own rules).
+pub fn loose_shells(model: &Model) -> Vec<Vec<u32>> {
+    let nv = model.nverts();
+    let piece = |v: u32| model.rigid[v as usize] || model.parts[model.vpart[v as usize] as usize].piece;
+    mesh_shells(model).into_iter().filter(|vs| small_shell(vs.len(), nv) && !vs.iter().any(|&v| piece(v))).collect()
+}
+
 /// Geodesic distances from every joint in `joints` to every vertex.
 pub fn geodesics(model: &Model, res: usize, joints: &[usize]) -> Geo {
     let body: Vec<bool> = model.tris.iter().map(|t| !model.parts[model.vpart[t[0] as usize] as usize].piece).collect();
@@ -1493,6 +1533,36 @@ pub fn geodesics(model: &Model, res: usize, joints: &[usize]) -> Geo {
             list.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
             list.truncate(K);
         });
+    }
+    // A small loose part of the body's own mesh (a lace's bow, a button, a
+    // buckle modelled apart) is thinner than a cell and outside the body:
+    // the flood cannot reach it, every bone is at the cap, and its nearest
+    // bone would be whichever sorts first. It takes the distances of the
+    // nearest surface the flood did reach (what it sits on), plus the gap
+    // to it. Big sheets and named pieces (a cape) stay unreached: far.
+    let mut loose = vec![false; nv];
+    for vs in loose_shells(model) {
+        for v in vs {
+            loose[v as usize] = true;
+        }
+    }
+    let reached = |v: usize| near[v].first().is_some_and(|e| e.1 < cap);
+    let lost: Vec<usize> = (0..nv).filter(|&v| loose[v] && !reached(v)).collect();
+    if !lost.is_empty() {
+        let hosts: Vec<usize> = (0..nv).filter(|&v| !loose[v] && reached(v)).collect();
+        let lists: Vec<(usize, Vec<(u32, f32)>)> = lost
+            .into_par_iter()
+            .filter_map(|v| {
+                let h = hosts.iter().copied().min_by(|&a, &b| {
+                    (model.rest[a] - model.rest[v]).len2().total_cmp(&(model.rest[b] - model.rest[v]).len2()).then(a.cmp(&b))
+                })?;
+                let gap = (model.rest[h] - model.rest[v]).len() as f32;
+                Some((v, near[h].iter().map(|&(j, d)| (j, (d + gap).min(cap))).collect()))
+            })
+            .collect();
+        for (v, list) in lists {
+            near[v] = list;
+        }
     }
     Geo { near, cap, res, solid }
 }

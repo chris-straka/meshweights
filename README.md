@@ -70,7 +70,9 @@ failing findings) and each finding as an area named by part and side,
 with the frame where it is worst: `wrong_bone` (a part moving with a bone
 of another limb, or the torso with a forearm, hand, shin or foot),
 `not_following` (mid-limb skin held back by a bone off the limb),
-`stiff_bends` (a belt, buckle, pouch or plate bending), `limb_through`
+`stiff_bends` (a belt, buckle, pouch or plate bending), `adrift` (a small
+loose part, such as a lace's bow, coming away from what it sits on),
+`limb_through`
 (a limb inside another part: reported beside the tears, as the clips
 cause it as often as the weights), `stretch` (past 3.5x), `volume`,
 `bleed`, `noise` (only speckle that shows in a pose). Amounts are normalized

@@ -41,6 +41,9 @@ pub struct Thresholds {
     /// `stiff_min_m`.
     pub stiff_share: f64,
     pub stiff_min_m: f64,
+    /// Adrift: a small loose part whose gap to what it sits on grows by
+    /// this much (m, on a 1.75 m body).
+    pub adrift_m: f64,
     /// A finding needs this many vertices and this much area (cm^2).
     pub min_verts: usize,
     pub min_area_cm2: f64,
@@ -58,6 +61,11 @@ impl Default for Thresholds {
             lag_min_m: 0.05,
             stiff_share: 0.08,
             stiff_min_m: 0.015,
+            // A lace's bow or a buckle sits within a few millimetres of
+            // its boot or belt in every pose when bound with it; bound to
+            // another bone it is centimetres off as soon as that limb
+            // moves.
+            adrift_m: 0.02,
             min_verts: 3,
             min_area_cm2: 2.0,
         }
@@ -66,7 +74,7 @@ impl Default for Thresholds {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Finding {
-    /// wrong_bone, not_following, stiff_bends, limb_through, stretch,
+    /// wrong_bone, not_following, stiff_bends, adrift, limb_through, stretch,
     /// volume, bleed, noise, unweighted, piece_bones, piece_follow
     pub kind: String,
     pub code: String,
@@ -315,6 +323,56 @@ const STIFF_WORDS: &[&str] = &[
 
 fn words(name: &str) -> Vec<String> {
     name.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).map(|s| s.to_lowercase()).collect()
+}
+
+/// A small loose shell that sits on the body: its vertices, and for those
+/// nearest the body (where it touches) the body vertex each sits on and
+/// the gap to it at rest.
+pub struct Loose {
+    pub verts: Vec<u32>,
+    pub contact: Vec<(u32, u32, f64)>,
+}
+
+/// Small loose shells of the body's own mesh that sit on one of its big
+/// shells (a lace's bow on a boot, a buckle on a belt, a button): within
+/// `LOOSE_SITS` of the height of it at rest. Named pieces and rigid parts
+/// have their own checks.
+pub fn loose_parts(model: &Model, h: f64) -> Vec<Loose> {
+    /// Sits on the body: no farther than this share of the height.
+    const LOOSE_SITS: f64 = 0.02;
+    /// Its contact: the vertices within this share of the height of its
+    /// nearest gap.
+    const CONTACT: f64 = 0.005;
+    let nv = model.nverts();
+    let shells = crate::voxel::mesh_shells(model);
+    let piece = |v: u32| model.rigid[v as usize] || model.parts[model.vpart[v as usize] as usize].piece;
+    let body: Vec<u32> =
+        shells.iter().filter(|vs| !crate::voxel::small_shell(vs.len(), nv)).flatten().copied().filter(|&v| !piece(v)).collect();
+    if body.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for vs in crate::voxel::loose_shells(model).iter().filter(|vs| vs.len() >= 3) {
+        let sits: Vec<(u32, u32, f64)> = vs
+            .iter()
+            .map(|&v| {
+                let p = model.rest[v as usize];
+                let b = body
+                    .iter()
+                    .copied()
+                    .min_by(|&a, &b| (model.rest[a as usize] - p).len2().total_cmp(&(model.rest[b as usize] - p).len2()).then(a.cmp(&b)))
+                    .unwrap_or(v);
+                (v, b, (model.rest[b as usize] - p).len())
+            })
+            .collect();
+        let nearest = sits.iter().map(|e| e.2).fold(f64::INFINITY, f64::min);
+        if nearest > LOOSE_SITS * h {
+            continue;
+        }
+        let contact = sits.into_iter().filter(|e| e.2 <= nearest + CONTACT * h).collect();
+        out.push(Loose { verts: vs.clone(), contact });
+    }
+    out
 }
 
 /// A stiff word, its plural, or it with a number (`buckle2`).
@@ -643,12 +701,14 @@ pub fn assess(
         }
     }
     let stiff = stiff_parts(model, &vgroup, h);
+    let loose = loose_parts(model, h);
     let sep = ctx.th.intersect_sep * model.scale;
 
     struct PoseOut {
         wrong: Vec<(u32, f64)>,
         lag: Vec<(u32, f64)>,
         stiff: Vec<(usize, f64)>,
+        adrift: Vec<(usize, f64)>,
         through: Vec<(u32, u32)>,
     }
     let per: Vec<PoseOut> = (0..ctx.poses.len())
@@ -690,6 +750,20 @@ pub fn assess(
                     (r > th.stiff_share * s.size && r * k > th.stiff_min_m).then_some((si, r * k))
                 })
                 .collect();
+            // A loose part comes away from what it sits on: even where
+            // it touches, the gap grows.
+            let adrift = loose
+                .iter()
+                .enumerate()
+                .filter_map(|(li, l)| {
+                    let grow = l
+                        .contact
+                        .iter()
+                        .map(|&(v, b, gap)| (posed[v as usize] - posed[b as usize]).len() - gap)
+                        .fold(f64::INFINITY, f64::min);
+                    (grow.is_finite() && grow * k > th.adrift_m).then_some((li, grow * k))
+                })
+                .collect();
             let through = crate::metrics::intersect_pairs(model, &posed, sep)
                 .into_iter()
                 .filter(|&(a, b)| {
@@ -697,7 +771,7 @@ pub fn assess(
                     ga != gb && !(matches!(ga, Group::Torso | Group::Head) && matches!(gb, Group::Torso | Group::Head))
                 })
                 .collect();
-            PoseOut { wrong, lag, stiff, through }
+            PoseOut { wrong, lag, stiff, adrift, through }
         })
         .collect();
 
@@ -804,6 +878,40 @@ pub fn assess(
         let s = &stiff[si];
         let detail = format!("bends: up to {:.1} cm off moving as one piece ({:.0}% of its size)", r * 100.0, 100.0 * r / k / s.size);
         push(&mut findings, "stiff_bends", "D_STIFF_BENDS", "fail", s.name.clone(), s.verts.clone(), p, detail);
+    }
+    // Loose parts adrift. Small by nature (a bow is a few vertices and
+    // under a square centimetre), so not held to the area floor.
+    let mut abest: BTreeMap<usize, (f64, usize)> = BTreeMap::new();
+    for (p, po) in per.iter().enumerate() {
+        for &(li, d) in &po.adrift {
+            let e = abest.entry(li).or_insert((0.0, p));
+            if d > e.0 {
+                *e = (d, p);
+            }
+        }
+    }
+    for (li, (d, p)) in abest {
+        let l = &loose[li];
+        let mut on: BTreeMap<u32, usize> = BTreeMap::new();
+        for &(_, b, _) in &l.contact {
+            *on.entry(ctx.vregion[b as usize]).or_insert(0) += 1;
+        }
+        let host =
+            on.iter().max_by_key(|e| (*e.1, std::cmp::Reverse(*e.0))).map(|e| ctx.regions[*e.0 as usize].label.clone()).unwrap_or_default();
+        let a = cm2(&l.verts);
+        findings.push(Finding {
+            kind: "adrift".into(),
+            code: "D_ADRIFT".into(),
+            severity: "fail".into(),
+            part: format!("a small loose part on the {host}"),
+            area_cm2: (a * 10.0).round() / 10.0,
+            area_pct: (l.verts.iter().map(|&v| varea[v as usize]).sum::<f64>() / total_area * 1e4).round() / 100.0,
+            verts: l.verts.len(),
+            worst: pose_name(p),
+            detail: format!("comes away from what it sits on: {:.1} cm off", d * 100.0),
+            vertices: l.verts.clone(),
+            worst_pose: p,
+        });
     }
     type PairMap = BTreeMap<(String, String), (Vec<u32>, BTreeMap<usize, usize>)>;
     type PairBest = BTreeMap<(String, String), (f64, usize, Vec<u32>, String)>;
