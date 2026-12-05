@@ -661,13 +661,14 @@ pub fn analyze(sk: &Skeleton, rest: &[Vec3], weights: &Weights) -> Anatomy {
     if legs.is_empty() {
         let body: Vec<usize> = (0..t.body.len()).filter(|&j| t.body[j]).collect();
         let mid = body.iter().map(|&j| t.head(j).dot(left)).sum::<f64>() / body.len().max(1) as f64;
-        // Up the spine from the root: each step to the weighted child whose
-        // weighted subtree centres on the midline (a shoulder's subtree is
-        // off to one side even where the shoulder itself starts).
+        // Up the spine from the root: each step to the weighted child, near
+        // the midline, whose weighted subtree reaches highest (long arms may
+        // hang close to the body; the head still tops them).
         let off = |j: usize| {
             let d: Vec<usize> = t.descendants(j).into_iter().filter(|&d| t.body[d]).collect();
             (d.iter().map(|&d| t.head(d).dot(left)).sum::<f64>() / d.len().max(1) as f64 - mid).abs()
         };
+        let top_of = |j: usize| t.descendants(j).into_iter().filter(|&d| t.body[d]).map(ht).fold(f64::MIN, f64::max);
         let crown = body.first().map(|&j| {
             let mut c = j;
             while let Some(p) = t.parent[c] {
@@ -677,8 +678,8 @@ pub fn analyze(sk: &Skeleton, rest: &[Vec3], weights: &Weights) -> Anatomy {
                 let next = t.children[c]
                     .iter()
                     .copied()
-                    .filter(|&k| t.descendants(k).iter().any(|&d| t.body[d]) && off(k) < 0.04 * h)
-                    .min_by(|&x, &y| off(x).total_cmp(&off(y)).then(x.cmp(&y)));
+                    .filter(|&k| t.descendants(k).iter().any(|&d| t.body[d]) && off(k) < 0.06 * h)
+                    .max_by(|&x, &y| top_of(x).total_cmp(&top_of(y)).then(y.cmp(&x)));
                 match next {
                     Some(k) => c = k,
                     None => break c,
@@ -1029,10 +1030,13 @@ fn humanoid(
             if path.contains(&c) || leg_roots.contains(&c) {
                 continue;
             }
-            let d = t.descendants(c);
+            // With no legs (a robe), only weighted bones count, and arms may
+            // hang close to the body rather than reach out.
+            let d: Vec<usize> = t.descendants(c).into_iter().filter(|&j| !legs.is_empty() || t.body[j]).collect();
+            let reach_min = if legs.is_empty() { 0.05 } else { 0.12 } * h;
             for (si, sgn) in [(0usize, 1.0f64), (1, -1.0)] {
                 let reach = d.iter().map(|&j| sgn * (t.head(j).dot(left) - mid)).fold(f64::MIN, f64::max);
-                if reach > 0.12 * h && arms[si].is_none_or(|x| reach > x.2) {
+                if reach > reach_min && arms[si].is_none_or(|x| reach > x.2) {
                     arms[si] = Some((c, pi, reach));
                 }
             }
