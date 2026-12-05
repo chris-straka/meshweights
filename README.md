@@ -142,6 +142,13 @@ finding, or the input comes back unchanged. Band widths (repair margin,
 seam blend, smoothing, armpit/groin bands) are in limb radii, not edge
 rings, so the fix works the same at any mesh density. Details and
 evidence: [`docs/pick-and-bands.md`](docs/pick-and-bands.md).
+One candidate is for hanging cloth in the body's own mesh (a cape's hem, a
+sash, a tunic's skirt, a pouch), which a distance binder ties to whatever
+limb is beside it: `hang-cloth` (`core/src/fix/cloth.rs`) hangs it from the
+torso bone that limb hangs from, and lets a limb carry it only where the
+limb swings through where it hangs, judged on the range-of-motion poses,
+and on the game's clips too with `--motion`. Because such cloth runs across
+regions, it is also tried whole over every region with findings.
 `--skintokens` adds the ML candidate: SkinTokens weights for the input's
 own skeleton (`skintokens skin` via `$SKINTOKENS_BIN` or `PATH`, ~20 s on
 an Apple M4; opt-in, so default runs stay byte-deterministic).
