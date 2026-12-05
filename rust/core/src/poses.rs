@@ -780,6 +780,26 @@ mod tests {
         assert!(s.poses.len() >= 10);
     }
 
+    /// The game's sets (gk tripo build's bend test) parse, the full one keeps
+    /// every pose of humanoid.ron, and the panel's poses all come from it.
+    #[test]
+    fn game_pose_sets_parse_and_agree() {
+        let base = parse_pose_set(HUMANOID_RON).unwrap();
+        let game = parse_pose_set(include_str!("../../../poses/humanoid_game.ron")).unwrap();
+        let bends = parse_pose_set(include_str!("../../../poses/humanoid_bends.ron")).unwrap();
+        let names = |s: &PoseSet| s.poses.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let g = names(&game);
+        for n in names(&base) {
+            assert!(g.contains(&n), "humanoid_game.ron lacks {n}");
+        }
+        for n in ["crouch", "sit", "arms_overhead", "fist"] {
+            assert!(g.contains(&n.to_string()), "humanoid_game.ron lacks {n}");
+        }
+        for n in names(&bends) {
+            assert!(g.contains(&n), "humanoid_bends.ron has {n}, not in humanoid_game.ron");
+        }
+    }
+
     #[test]
     fn cubicspline_short_triplet_and_bad_fps_do_not_panic() {
         let mut g = crate::fixtures::to_glb(&crate::fixtures::build("clean"));

@@ -1,0 +1,46 @@
+// The bend panel on a review sheet (gk tripo build --rigged): the bends a
+// player sees most, one side each, from humanoid_game.ron.
+// Frame defaults to glTF: +Y up, +Z forward (facing read from the feet).
+PoseSet(
+    name: "humanoid_bends",
+    poses: [
+        PoseSpec(name: "crouch", moves: [
+            Move(bone: "thigh.L", motion: Bend(Forward, 100)),
+            Move(bone: "thigh.R", motion: Bend(Forward, 100)),
+            Move(bone: "shin.L", motion: Bend(Back, 120)),
+            Move(bone: "shin.R", motion: Bend(Back, 120)),
+            Move(bone: "spine*", motion: Bend(Forward, 20)),
+        ]),
+        PoseSpec(name: "sit", moves: [
+            Move(bone: "thigh.L", motion: Bend(Forward, 90)),
+            Move(bone: "thigh.R", motion: Bend(Forward, 90)),
+            Move(bone: "shin.L", motion: Bend(Back, 90)),
+            Move(bone: "shin.R", motion: Bend(Back, 90)),
+        ]),
+        PoseSpec(name: "arms_overhead", moves: [
+            Move(bone: "upper_arm.L", motion: Bend(Up, 115)),
+            Move(bone: "upper_arm.R", motion: Bend(Up, 115)),
+            Move(bone: "shoulder.L", motion: Bend(Up, 15)),
+            Move(bone: "shoulder.R", motion: Bend(Up, 15)),
+        ]),
+        PoseSpec(name: "fist", moves: [
+            Move(bone: "fingers.L", motion: Bend(Down, 90)),
+        ]),
+        PoseSpec(name: "shrug", moves: [
+            Move(bone: "shoulder.L", motion: Bend(Up, 20)),
+        ]),
+        PoseSpec(name: "head_turn", moves: [
+            Move(bone: "neck", motion: Twist(35)),
+            Move(bone: "head", motion: Twist(35)),
+        ]),
+        PoseSpec(name: "elbow_140", moves: [
+            Move(bone: "forearm.L", motion: Bend(Forward, 140)),
+        ]),
+        PoseSpec(name: "knee_140", moves: [
+            Move(bone: "shin.L", motion: Bend(Back, 140)),
+        ]),
+        PoseSpec(name: "spine_twist", moves: [
+            Move(bone: "spine*", motion: Twist(40)),
+        ]),
+    ],
+)
