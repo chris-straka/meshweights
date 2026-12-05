@@ -652,6 +652,53 @@ pub fn analyze(sk: &Skeleton, rest: &[Vec3], weights: &Weights) -> Anatomy {
         a.notes.push(format!("{} legs: legged body", legs.len()));
         return finish(a, sk);
     }
+    // No legs but upright with an arm each side: a figure in a robe to the
+    // floor, or a bust. Its head is the highest joint on the midline (the
+    // top vertices may belong to a hood tip weighted anywhere), its hips the
+    // root of that chain. A long robe puts the hips high, so the trunk need
+    // only be a little upright. A humanoid with no leg roles: arm, spine and
+    // head poses still run.
+    if legs.is_empty() {
+        let body: Vec<usize> = (0..t.body.len()).filter(|&j| t.body[j]).collect();
+        let mid = body.iter().map(|&j| t.head(j).dot(left)).sum::<f64>() / body.len().max(1) as f64;
+        // Up the spine from the root: each step to the weighted child whose
+        // weighted subtree centres on the midline (a shoulder's subtree is
+        // off to one side even where the shoulder itself starts).
+        let off = |j: usize| {
+            let d: Vec<usize> = t.descendants(j).into_iter().filter(|&d| t.body[d]).collect();
+            (d.iter().map(|&d| t.head(d).dot(left)).sum::<f64>() / d.len().max(1) as f64 - mid).abs()
+        };
+        let crown = body.first().map(|&j| {
+            let mut c = j;
+            while let Some(p) = t.parent[c] {
+                c = p;
+            }
+            loop {
+                let next = t.children[c]
+                    .iter()
+                    .copied()
+                    .filter(|&k| t.descendants(k).iter().any(|&d| t.body[d]) && off(k) < 0.04 * h)
+                    .min_by(|&x, &y| off(x).total_cmp(&off(y)).then(x.cmp(&y)));
+                match next {
+                    Some(k) => c = k,
+                    None => break c,
+                }
+            }
+        });
+        if let Some(crown) = crown {
+            let mut hp = crown;
+            while let Some(p) = t.parent[hp] {
+                hp = p;
+            }
+            if hp != crown && ht(crown) - ht(hp) > 0.05 * h {
+                humanoid(&mut a, &t, &[], hp, crown, left, h, &mut |_, _| {});
+                if a.body == Body::Humanoid {
+                    a.notes.push("no legs, upright with two arms: upper body only (a robe or a bust)".into());
+                    return finish(a, sk);
+                }
+            }
+        }
+    }
     a.body = Body::Other;
     let fwd = a.forward;
     analyze_other_body(&mut a, &t, h, left, fwd, min_mass);
@@ -1039,7 +1086,7 @@ fn humanoid(
             a.group[j] = Group::Limb(format!("arm.{side}"));
         }
     }
-    a.notes.push("two legs and two arms: humanoid".into());
+    a.notes.push(if legs.is_empty() { "two arms: humanoid".into() } else { "two legs and two arms: humanoid".into() });
 }
 
 fn arm_roles(a: &mut Anatomy, t: &Tree, root: usize, side: &str, left: Vec3, mid: f64, h: f64) {
@@ -1136,6 +1183,39 @@ mod tests {
         assert_eq!(a.group[m.skel.joint_by_name("DEF-shin.R").unwrap()], Group::Limb("leg.R".into()));
         assert_eq!(a.group[m.skel.joint_by_name("DEF-head").unwrap()], Group::Head);
         assert_eq!(a.group[m.skel.joint_by_name("DEF-spine.002").unwrap()], Group::Torso);
+    }
+
+    #[test]
+    fn robe_to_the_floor_keeps_its_arms() {
+        // The legs carry no weight (the robe hangs from the hips): no legs
+        // are found, yet the arms, spine and head keep their roles.
+        let mut f = fixtures::build("clean");
+        let leg: Vec<u32> = f
+            .bones
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| ["thigh", "shin", "foot", "toe"].iter().any(|k| b.name.contains(k)))
+            .map(|(i, _)| i as u32)
+            .collect();
+        for vw in f.body_w.iter_mut().chain(f.cape_w.iter_mut()) {
+            for (j, _) in vw.iter_mut() {
+                if leg.contains(j) {
+                    *j = 0;
+                }
+            }
+        }
+        let m = model(&f);
+        let a = &m.skel.anatomy;
+        assert_eq!(a.body, Body::Humanoid, "{:?}", a.notes);
+        assert!(a.notes.iter().any(|n| n.contains("upper body only")), "{:?}", a.notes);
+        let name = |r: &str| a.roles.get(r).map(|js| js.iter().map(|&j| m.skel.names[j].clone()).collect::<Vec<_>>());
+        assert_eq!(name("hips").unwrap(), ["DEF-spine"]);
+        assert_eq!(name("head").unwrap(), ["DEF-head"]);
+        for s in ["L", "R"] {
+            assert_eq!(name(&format!("upper_arm.{s}")).unwrap(), [format!("DEF-upper_arm.{s}")]);
+            assert_eq!(name(&format!("forearm.{s}")).unwrap(), [format!("DEF-forearm.{s}")]);
+            assert!(name(&format!("thigh.{s}")).is_none());
+        }
     }
 
     #[test]
