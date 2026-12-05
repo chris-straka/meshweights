@@ -240,37 +240,55 @@ pub fn own_bones(model: &Model, ctx: &Ctx) -> Weights {
     prune_all(&smooth(model, &w, &patch, 2, 0.5))
 }
 
-/// Small loose parts that come away from what they sit on in some pose
-/// (the check's `adrift`: a ring on a belt bound half to the thigh, a bow
-/// bound to the hips) move as one with it: every vertex of the part takes
-/// the mean weights of the body under the part's contact. One entry per
-/// such part: its vertices and their new weights.
-pub fn loose_home(model: &Model, groups: &[(&Ctx, bool)], w: &Weights) -> Vec<(Vec<u32>, VW)> {
+/// Small loose parts that come away from what they sit on or hang from in
+/// some pose (the check's `adrift`: a ring on a belt bound half to the
+/// thigh, a pot bound to the thigh under a ring on the belt), or that bend
+/// (its `stiff_bends`), move as one with it: every vertex of the part
+/// takes the mean weights under the part's contact. A part that hangs
+/// from another is judged against that one's new weights, and takes them:
+/// pot, ring and tab move together. `whole` names parts (by any vertex)
+/// to bring home whatever the check says. One entry per such part,
+/// parents first: its vertices and their new weights.
+pub fn loose_home(model: &Model, groups: &[(&Ctx, bool)], w: &Weights, whole: &[u32]) -> Vec<(Vec<u32>, VW)> {
     let h = crate::owner::height(model);
     let k = crate::owner::BODY_M / h;
-    let limit = crate::owner::Thresholds::default().adrift_m;
+    let th = crate::owner::Thresholds::default();
+    let loose = crate::owner::loose_parts(model, h);
+    let Some(&(first, _)) = groups.first() else { return Vec::new() };
+    if loose.is_empty() {
+        return Vec::new();
+    }
+    let (_, vgroup, _) = crate::owner::own_bones(model, first, w);
+    let stiff = crate::owner::stiff_parts(model, &vgroup, h);
+    let mut cur = w.clone();
     let mut out = Vec::new();
-    for l in crate::owner::loose_parts(model, h) {
-        let away = |mats: &Vec<crate::math::Mat4>| l.comes_away(|v| crate::skin::lbs_vertex(mats, &w[v as usize], model.rest[v as usize]));
-        let adrift = groups.iter().any(|(c, _)| {
-            c.mats.iter().any(|mats| {
-                let g = away(mats);
-                g.is_finite() && g * k > limit
-            })
-        });
-        if !adrift {
+    for l in &loose {
+        let stiff = stiff.iter().find(|s| s.verts.len() == l.verts.len() && s.verts.contains(&l.verts[0]));
+        let bad = whole.iter().any(|v| l.verts.contains(v))
+            || groups.iter().any(|(c, _)| {
+                c.mats.iter().any(|mats| {
+                    let at = |v: u32| crate::skin::lbs_vertex(mats, &cur[v as usize], model.rest[v as usize]);
+                    let away = l.comes_away(at);
+                    (away.is_finite() && away * k > th.adrift_m) || stiff.is_some_and(|s| s.bends(model, at, k, &th).is_some())
+                })
+            });
+        if !bad {
             continue;
         }
-        let mut home: std::collections::BTreeMap<u32, f64> = std::collections::BTreeMap::new();
+        let mut home: BTreeMap<u32, f64> = BTreeMap::new();
         for &(_, b, _) in &l.contact {
-            for &(j, x) in &w[b as usize] {
+            for &(j, x) in &cur[b as usize] {
                 *home.entry(j).or_insert(0.0) += x;
             }
         }
         let home = prune_vw(&home.into_iter().collect(), 4, 0.01);
-        if !home.is_empty() {
-            out.push((l.verts, home));
+        if home.is_empty() {
+            continue;
         }
+        for &v in &l.verts {
+            cur[v as usize] = home.clone();
+        }
+        out.push((l.verts.clone(), home));
     }
     out
 }

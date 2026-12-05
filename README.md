@@ -156,9 +156,11 @@ On a body whose fused legs were separated in mesh space (an external unfuse
 pass recording `extras.unfuse` in the GLB; see "Legs that share one shell"
 below) the fix starts from each half following its own leg, and one more
 candidate is built: `limbs-apart`.
-A small loose part that comes away from what it sits on (the check's
-`adrift`: a ring on a belt bound half to the thigh) moves as one with it:
-every vertex takes the weights of the body under its contact. The other
+A small loose part that comes away from what it sits on or hangs from
+(the check's `adrift`: a ring on a belt bound half to the thigh, a pot
+bound to the thigh under that ring), or that bends (`stiff_bends`), moves
+as one with it: every vertex takes the weights under its contact, so
+pot, ring and belt tab move together. The other
 candidates are built from the input with such parts already home, and
 `loose-home` is that input alone; the report counts them in
 `loose_parts_homed`.

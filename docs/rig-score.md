@@ -39,15 +39,19 @@ Per pose group (the game's clips, then the range-of-motion poses):
     pieces named for one (belt, buckle, pouch, plate, armour, bag,
     scabbard, bracer...) and small solid loose shells off the head.
   - `adrift`: a small loose shell of the body's own mesh (under 3% of its
-    vertices: a lace's bow, a button, a buckle modelled apart) that sits
-    within 2% of the height of a big shell at rest, and in some frame is
-    more than 2 cm farther from it than at rest, measured where it touches
-    (the vertices within 0.5% of the height of its nearest gap, each
-    against the body vertex it sits on). It is bound to another bone than
-    its host. Counted whatever its area: a bow is under a square
-    centimetre. Such a shell is too thin for the distance flood through
-    the body to reach, so its home bone is its host's: that of the nearest
-    vertex the flood did reach.
+    vertices: a lace's bow, a button, a buckle modelled apart) that in
+    some frame is more than 2 cm farther from what holds it than at rest,
+    measured where it touches (the vertices within 0.5% of the height of
+    its nearest gap, each against the vertex it sits on). The body holds
+    it where a vertex of it is within 2% of the height of a vertex of a
+    big shell at rest. A loose part above it holds it instead (a pot
+    hangs from a ring, the ring from a belt's tab) where that part is
+    held itself and is nearer, surface to surface, than the body by 0.1%
+    of the height: a hanging thing lies against the body too. Only from
+    above, so a loop does not hang from the pouch under it. Counted
+    whatever its area: a bow is under a square centimetre. Such a shell is
+    too thin for the distance flood through the body to reach, so its
+    home bone is that of the nearest vertex the flood did reach.
   - `limb_through`: skin of one part inside another (arm into torso, leg
     into leg), per pair of parts at its worst frame. Reported beside the
     tears (`through_cm2`), not in them: the clips cause it as often as the

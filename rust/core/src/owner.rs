@@ -296,6 +296,18 @@ pub struct Stiff {
     pub clips_only: bool,
 }
 
+impl Stiff {
+    /// How far off moving as one piece the part is with every vertex at
+    /// `at` (metres on a 1.75 m body; `k` is the model's scale to it),
+    /// when that is past the check's line.
+    pub fn bends(&self, model: &Model, at: impl Fn(u32) -> Vec3, k: f64, th: &Thresholds) -> Option<f64> {
+        let a: Vec<Vec3> = self.verts.iter().map(|&v| model.rest[v as usize]).collect();
+        let b: Vec<Vec3> = self.verts.iter().map(|&v| at(v)).collect();
+        let r = rigid_residual(&a, &b);
+        (r > th.stiff_share * self.size && r * k > th.stiff_min_m).then_some(r * k)
+    }
+}
+
 const STIFF_WORDS: &[&str] = &[
     "belt",
     "buckle",
@@ -331,6 +343,9 @@ fn words(name: &str) -> Vec<String> {
 pub struct Loose {
     pub verts: Vec<u32>,
     pub contact: Vec<(u32, u32, f64)>,
+    /// The loose part it hangs from (a pot from its ring): its place in
+    /// the same list, always earlier. `None`: it sits on the body.
+    pub host: Option<usize>,
 }
 
 impl Loose {
@@ -342,46 +357,157 @@ impl Loose {
     }
 }
 
-/// Small loose shells of the body's own mesh that sit on one of its big
-/// shells (a lace's bow on a boot, a buckle on a belt, a button): within
-/// `LOOSE_SITS` of the height of it at rest. Named pieces and rigid parts
-/// have their own checks.
+/// The box round some vertices at rest.
+fn rest_box(model: &Model, vs: &[u32]) -> (Vec3, Vec3) {
+    let p = model.rest[vs[0] as usize];
+    vs.iter().fold((p, p), |(a, b), &v| (a.min(model.rest[v as usize]), b.max(model.rest[v as usize])))
+}
+
+/// The gap between two boxes (0 where they overlap).
+fn box_gap(a: &(Vec3, Vec3), b: &(Vec3, Vec3)) -> f64 {
+    let d = (b.0 - a.1).max(a.0 - b.1).max(Vec3::ZERO);
+    d.len()
+}
+
+/// The least distance from the vertices `vs` to the triangles `tris`, at
+/// rest.
+fn verts_to_tris(model: &Model, vs: &[u32], tris: &[[u32; 3]]) -> f64 {
+    let mut best = f64::INFINITY;
+    for &v in vs {
+        let p = model.rest[v as usize];
+        for t in tris {
+            let (a, b, c) = (model.rest[t[0] as usize], model.rest[t[1] as usize], model.rest[t[2] as usize]);
+            if box_gap(&(p, p), &(a.min(b).min(c), a.max(b).max(c))) >= best {
+                continue;
+            }
+            let w = crate::transfer::closest_on_tri(p, a, b, c);
+            best = best.min((a * w[0] + b * w[1] + c * w[2] - p).len());
+        }
+    }
+    best
+}
+
+/// Small loose shells of the body's own mesh that sit on it (a lace's bow
+/// on a boot, a buckle on a belt, a button: a vertex within `LOOSE_SITS`
+/// of the height of one of the body's at rest) or hang from one that does
+/// (a pot from a ring from a belt's tab: surface to surface within
+/// `LOOSE_SITS`). Each is held by the body, unless a held loose part
+/// above it is clearly nearer (by `LINK`), since a hanging thing lies
+/// against the body too. Only from above: a pouch lying flat on the
+/// thigh is nearer the body than the loop over it, and the loop does not
+/// hang from the pouch. Parents come before what hangs from them. Named
+/// pieces and rigid parts have their own checks.
 pub fn loose_parts(model: &Model, h: f64) -> Vec<Loose> {
-    /// Sits on the body: no farther than this share of the height.
+    /// Sits on its host: no farther than this share of the height.
     const LOOSE_SITS: f64 = 0.02;
     /// Its contact: the vertices within this share of the height of its
     /// nearest gap.
     const CONTACT: f64 = 0.005;
+    /// Hangs from a loose part only when that is nearer than the body by
+    /// this share of the height.
+    const LINK: f64 = 0.001;
     let nv = model.nverts();
-    let shells = crate::voxel::mesh_shells(model);
     let piece = |v: u32| model.rigid[v as usize] || model.parts[model.vpart[v as usize] as usize].piece;
-    let body: Vec<u32> =
-        shells.iter().filter(|vs| !crate::voxel::small_shell(vs.len(), nv)).flatten().copied().filter(|&v| !piece(v)).collect();
+    let parts: Vec<Vec<u32>> = crate::voxel::loose_shells(model).into_iter().filter(|vs| vs.len() >= 3).collect();
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    let mut is_body = vec![false; nv];
+    for vs in crate::voxel::mesh_shells(model).iter().filter(|vs| !crate::voxel::small_shell(vs.len(), nv)) {
+        for &v in vs.iter().filter(|&&v| !piece(v)) {
+            is_body[v as usize] = true;
+        }
+    }
+    let body: Vec<u32> = (0..nv as u32).filter(|&v| is_body[v as usize]).collect();
     if body.is_empty() {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    for vs in crate::voxel::loose_shells(model).iter().filter(|vs| vs.len() >= 3) {
-        let sits: Vec<(u32, u32, f64)> = vs
-            .iter()
-            .map(|&v| {
-                let p = model.rest[v as usize];
-                let b = body
-                    .iter()
-                    .copied()
-                    .min_by(|&a, &b| (model.rest[a as usize] - p).len2().total_cmp(&(model.rest[b as usize] - p).len2()).then(a.cmp(&b)))
-                    .unwrap_or(v);
-                (v, b, (model.rest[b as usize] - p).len())
-            })
-            .collect();
-        let nearest = sits.iter().map(|e| e.2).fold(f64::INFINITY, f64::min);
-        if nearest > LOOSE_SITS * h {
-            continue;
+    let n = parts.len();
+    let reach = LOOSE_SITS * h;
+    let mut part_of = vec![usize::MAX; nv];
+    for (i, vs) in parts.iter().enumerate() {
+        for &v in vs {
+            part_of[v as usize] = i;
         }
-        let contact = sits.into_iter().filter(|e| e.2 <= nearest + CONTACT * h).collect();
-        out.push(Loose { verts: vs.clone(), contact });
     }
-    out
+    let mut ptris: Vec<Vec<[u32; 3]>> = vec![Vec::new(); n];
+    let mut btris: Vec<[u32; 3]> = Vec::new();
+    for t in &model.tris {
+        match part_of[t[0] as usize] {
+            usize::MAX if is_body[t[0] as usize] => btris.push(*t),
+            usize::MAX => {}
+            i => ptris[i].push(*t),
+        }
+    }
+    let boxes: Vec<(Vec3, Vec3)> = parts.iter().map(|vs| rest_box(model, vs)).collect();
+    // How high each part is: its middle along the body's up.
+    let up = model.skel.anatomy.up;
+    let up = if up.len() > 1e-9 { up.normalized() } else { Vec3 { x: 0.0, y: 1.0, z: 0.0 } };
+    let high: Vec<f64> = parts.iter().map(|vs| vs.iter().map(|&v| model.rest[v as usize].dot(up)).sum::<f64>() / vs.len() as f64).collect();
+    // Each part's hold: how near (plus `LINK` on a loose part) and on what.
+    let mut hold: Vec<(f64, Option<usize>)> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let near_t: Vec<[u32; 3]> = btris.iter().filter(|t| box_gap(&boxes[i], &rest_box(model, &t[..])) <= reach).copied().collect();
+            let near_v: Vec<u32> =
+                body.iter().copied().filter(|&v| box_gap(&boxes[i], &(model.rest[v as usize], model.rest[v as usize])) <= reach).collect();
+            let g = verts_to_tris(model, &parts[i], &near_t).min(verts_to_tris(model, &near_v, &ptris[i]));
+            // Held by the body where a vertex of it is that near, as the
+            // contact is measured between vertices.
+            let near = parts[i].iter().any(|&v| near_v.iter().any(|&b| (model.rest[b as usize] - model.rest[v as usize]).len() <= reach));
+            (if near { g } else { f64::INFINITY }, None)
+        })
+        .collect();
+    // What each hangs from: the nearest loose part above it, where that
+    // is clearly nearer than the body. Higher parts first, so a part's
+    // host is settled before it.
+    let body_gap: Vec<f64> = hold.iter().map(|e| e.0).collect();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| high[b].total_cmp(&high[a]).then(a.cmp(&b)));
+    for (k, &j) in order.iter().enumerate() {
+        let mut best = hold[j];
+        for &i in &order[..k] {
+            if high[i] <= high[j] || !hold[i].0.is_finite() || box_gap(&boxes[i], &boxes[j]) > reach {
+                continue;
+            }
+            let g = verts_to_tris(model, &parts[i], &ptris[j]).min(verts_to_tris(model, &parts[j], &ptris[i]));
+            if g <= reach && g + LINK * h < body_gap[j] && g + LINK * h < best.0 {
+                best = (g + LINK * h, Some(i));
+            }
+        }
+        hold[j] = best;
+    }
+    order.retain(|&i| hold[i].0.is_finite());
+    let mut place = vec![0; n];
+    for (k, &i) in order.iter().enumerate() {
+        place[i] = k;
+    }
+    order
+        .iter()
+        .map(|&i| {
+            let on: &[u32] = match hold[i].1 {
+                Some(j) => &parts[j],
+                None => &body,
+            };
+            let sits: Vec<(u32, u32, f64)> = parts[i]
+                .iter()
+                .map(|&v| {
+                    let p = model.rest[v as usize];
+                    let b = on
+                        .iter()
+                        .copied()
+                        .min_by(|&a, &b| {
+                            (model.rest[a as usize] - p).len2().total_cmp(&(model.rest[b as usize] - p).len2()).then(a.cmp(&b))
+                        })
+                        .unwrap_or(v);
+                    (v, b, (model.rest[b as usize] - p).len())
+                })
+                .collect();
+            let nearest = sits.iter().map(|e| e.2).fold(f64::INFINITY, f64::min);
+            let contact = sits.into_iter().filter(|e| e.2 <= nearest + CONTACT * h).collect();
+            Loose { verts: parts[i].clone(), contact, host: hold[i].1.map(|j| place[j]) }
+        })
+        .collect()
 }
 
 /// A stiff word, its plural, or it with a number (`buckle2`).
@@ -908,12 +1034,16 @@ pub fn assess(
             kind: "adrift".into(),
             code: "D_ADRIFT".into(),
             severity: "fail".into(),
-            part: format!("a small loose part on the {host}"),
+            part: if l.host.is_some() {
+                format!("a small loose part hanging from another, on the {host}")
+            } else {
+                format!("a small loose part on the {host}")
+            },
             area_cm2: (a * 10.0).round() / 10.0,
             area_pct: (l.verts.iter().map(|&v| varea[v as usize]).sum::<f64>() / total_area * 1e4).round() / 100.0,
             verts: l.verts.len(),
             worst: pose_name(p),
-            detail: format!("comes away from what it sits on: {:.1} cm off", d * 100.0),
+            detail: format!("comes away from what it {}: {:.1} cm off", if l.host.is_some() { "hangs from" } else { "sits on" }, d * 100.0),
             vertices: l.verts.clone(),
             worst_pose: p,
         });

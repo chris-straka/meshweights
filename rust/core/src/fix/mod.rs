@@ -310,17 +310,47 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
     // reads weights off the nearest surface (mirror, transfer) takes the
     // part's weights for the skin under it, and the part then "sits"
     // on skin dragged along with it. The input itself stays candidate 0.
+    let area = crate::owner::vertex_areas(model);
+    let total_area: f64 = area.iter().sum::<f64>().max(1e-12);
+    let tears_pct = |wt: &Weights| -> Vec<f64> {
+        groups
+            .iter()
+            .map(|&(c, m)| {
+                let t = crate::owner::torn(model, c, wt, m);
+                (0..model.nverts()).filter(|&v| t[v]).map(|v| area[v]).sum::<f64>() / total_area * 100.0
+            })
+            .collect()
+    };
+    let tin_pct = if o.headline_guard { tears_pct(&model.weights) } else { Vec::new() };
+    let new_fails = |rep: &Report| {
+        rep.findings.iter().any(|f| f.severity == "fail" && !rep0.findings.iter().any(|g| g.severity == "fail" && g.region == f.region))
+    };
     let adrift0 =
-        if o.headline_guard && o.methods.contains(&Method::Smooth) { loose_home(model, &groups, &model.weights) } else { Vec::new() };
-    let homed_model = (!adrift0.is_empty()).then(|| {
-        let mut m = model.clone();
-        for (vs, home) in &adrift0 {
-            for &v in vs {
-                m.weights[v as usize] = home.clone();
+        if o.headline_guard && o.methods.contains(&Method::Smooth) { loose_home(model, &groups, &model.weights, &[]) } else { Vec::new() };
+    // Only where bringing them home is itself a repair by the fix's rules
+    // (tears no worse on any pose group and less in all, no new failing
+    // finding, a passing rig stays passing, no region past its energy
+    // cap): a part whose host is not where it belongs must not colour
+    // every candidate.
+    let homed_model = (!adrift0.is_empty())
+        .then(|| {
+            let mut m = model.clone();
+            for (vs, home) in &adrift0 {
+                for &v in vs {
+                    m.weights[v as usize] = home.clone();
+                }
             }
-        }
-        m
-    });
+            m
+        })
+        .filter(|m| {
+            let t = tears_pct(&m.weights);
+            if t.iter().zip(&tin_pct).any(|(a, b)| *a > *b + 1e-9) || t.iter().sum::<f64>() + 1e-9 >= tin_pct.iter().sum::<f64>() {
+                return false;
+            }
+            let rep = build(file, model, ctx, &evaluate(model, ctx, &m.weights));
+            let (e0, e1) = (score(&model.weights).1, score(&m.weights).1);
+            !new_fails(&rep) && (!rep0.pass || rep.pass) && (0..nr).all(|r| e1[r] <= e0[r] * 1.1 + 0.01 + 1e-9)
+        });
     let cmodel = homed_model.as_ref().unwrap_or(model);
     let mut cands: Vec<Candidate> = Vec::new();
     // Candidates are scored as they will be applied: only on the active
@@ -622,26 +652,11 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         (1..cands.len()).filter(|&c| useful(&cands[c])).flat_map(|c| measure(&cands, c, &input_base)).collect();
     let p1 = problem(moves.clone(), 0.01);
     let (mut choice, mut w, mut best_real, mut exact) = choose(&cands, &p1, "pick 1", &input_base.choice);
-    let area = crate::owner::vertex_areas(model);
-    let total_area: f64 = area.iter().sum::<f64>().max(1e-12);
-    let tears_pct = |wt: &Weights| -> Vec<f64> {
-        groups
-            .iter()
-            .map(|&(c, m)| {
-                let t = crate::owner::torn(model, c, wt, m);
-                (0..model.nverts()).filter(|&v| t[v]).map(|v| area[v]).sum::<f64>() / total_area * 100.0
-            })
-            .collect()
-    };
-    let tin_pct = if o.headline_guard { tears_pct(&model.weights) } else { Vec::new() };
     // Every stage's result is judged on the mesh; the fix is the best one
     // that breaks no rule (matching `compare --zoom`: gate first, then tears
     // when the headline judges, then score), so a later stage never undoes
     // an earlier good one. Hard rule: no region may gain a failing finding
     // it did not have.
-    let new_fails = |rep: &Report| {
-        rep.findings.iter().any(|f| f.severity == "fail" && !rep0.findings.iter().any(|g| g.severity == "fail" && g.region == f.region))
-    };
     type Kept = (Vec<usize>, Weights, Eval, Report, Vec<f64>);
     let mut kept: Option<Kept> = None;
     let consider = |kept: &mut Option<Kept>, choice: &[usize], w: &Weights| -> bool {
@@ -981,7 +996,16 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
     // no new failing finding, a passing rig stays passing, no region past
     // its energy cap).
     if o.headline_guard && o.methods.contains(&Method::Smooth) {
-        let parts = loose_home(model, &groups, &w);
+        // A part the regions cut through (one side took a candidate with
+        // it home, the other kept the input) is brought home whole.
+        let cut: Vec<u32> = adrift0
+            .iter()
+            .filter(|(vs, _)| {
+                vs.iter().any(|&v| w[v as usize] != w[vs[0] as usize]) && vs.iter().any(|&v| w[v as usize] != model.weights[v as usize])
+            })
+            .map(|(vs, _)| vs[0])
+            .collect();
+        let parts = loose_home(model, &groups, &w, &cut);
         let trials: Vec<Vec<usize>> = match parts.len() {
             0 => Vec::new(),
             1 => vec![vec![0]],
@@ -1000,7 +1024,11 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
             }
             model.lock_rigid(&mut wl);
             let (t_cur, t_new) = (tears_pct(&w), tears_pct(&wl));
-            if t_new.iter().zip(&t_cur).any(|(a, b)| *a > *b + 1e-9) || t_new.iter().sum::<f64>() + 1e-9 >= t_cur.iter().sum::<f64>() {
+            // Tears no worse, and less unless every part tried is one cut
+            // through (making that whole needs no gain).
+            let gain = t_new.iter().sum::<f64>() + 1e-9 < t_cur.iter().sum::<f64>();
+            let only_cut = trial.iter().filter(|&&i| !done[i]).all(|&i| cut.contains(&parts[i].0[0]));
+            if t_new.iter().zip(&t_cur).any(|(a, b)| *a > *b + 1e-9) || !(gain || only_cut) {
                 continue;
             }
             let ev2 = evaluate(model, ctx, &wl);
@@ -1115,7 +1143,7 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         loose_parts_homed: if adrift0.is_empty() {
             0
         } else {
-            let left = loose_home(model, &groups, &w);
+            let left = loose_home(model, &groups, &w, &[]);
             adrift0.iter().filter(|a| !left.iter().any(|l| l.0 == a.0)).count()
         },
     };

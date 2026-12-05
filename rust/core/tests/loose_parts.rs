@@ -46,12 +46,25 @@ struct Rig {
     bows: Vec<usize>,
 }
 
-/// The clean mannequin with a ring hanging at each hip, a few
-/// millimetres off the skin: a flat loop bound part to the hips and
-/// `thigh` of it to the thigh of its side.
-fn with_rings(thigh: f64) -> (Fixture, Vec<Vec3>) {
+/// What hangs at each hip of the clean mannequin, a centimetre off the
+/// skin.
+#[derive(Clone, Copy, PartialEq)]
+enum AtHip {
+    /// A ring (a flat loop) bound part to the hips and this much to the
+    /// thigh of its side.
+    Ring(f64),
+    /// A ring bound to the hips, and under it a pot bound to the thigh.
+    RingAndPot,
+    /// A block lying on the hip: its top bound to the hips, its bottom
+    /// mostly to the thigh.
+    Block,
+}
+
+/// The clean mannequin with that at each hip; the added vertices, the
+/// left side's first, a ring's before its pot's.
+fn with_at_hips(what: AtHip) -> (Fixture, Vec<Vec3>) {
     let mut f = fixtures::build("clean");
-    let mut rings = Vec::new();
+    let mut added = Vec::new();
     for (side, sfx) in [(1.0, "L"), (-1.0, "R")] {
         let j = |n: &str| f.bones.iter().position(|b| b.name == n).unwrap() as u32;
         let (hips, leg) = (j("DEF-spine"), j(&format!("DEF-thigh.{sfx}")));
@@ -61,23 +74,75 @@ fn with_rings(thigh: f64) -> (Fixture, Vec<Vec3>) {
             .filter(|&v| torso(&f.body_w[v]) && (0.98..1.03).contains(&f.body_pos[v].y) && f.body_pos[v].z.abs() < 0.03)
             .max_by(|&a, &b| (side * f.body_pos[a].x).total_cmp(&(side * f.body_pos[b].x)))
             .expect("skin at the side of the hips");
-        let c = Vec3 { x: f.body_pos[at].x + side * 0.006, y: f.body_pos[at].y, z: f.body_pos[at].z };
-        let base = f.body_pos.len() as u32;
-        const N: u32 = 8;
-        for i in 0..N {
-            let a = std::f64::consts::TAU * i as f64 / N as f64;
-            for r in [0.012, 0.02] {
-                let p = Vec3 { x: c.x, y: c.y + r * a.cos(), z: c.z + r * a.sin() };
-                rings.push(p);
+        let c = Vec3 { x: f.body_pos[at].x + side * 0.01, y: f.body_pos[at].y, z: f.body_pos[at].z };
+        let mut add = |f: &mut Fixture, ps: &[Vec3], w: &dyn Fn(Vec3) -> Vec<(u32, f64)>, tris: &[[u32; 3]]| {
+            let base = f.body_pos.len() as u32;
+            for &p in ps {
+                added.push(p);
                 f.body_pos.push(p);
-                f.body_w.push(vec![(hips, 1.0 - thigh), (leg, thigh)]);
+                f.body_w.push(w(p));
             }
-            let (a0, a1, b0, b1) = (base + 2 * i, base + 2 * i + 1, base + 2 * ((i + 1) % N), base + 2 * ((i + 1) % N) + 1);
-            f.body_tris.push([a0, a1, b1]);
-            f.body_tris.push([a0, b1, b0]);
+            f.body_tris.extend(tris.iter().map(|t| [base + t[0], base + t[1], base + t[2]]));
+        };
+        match what {
+            AtHip::Ring(_) | AtHip::RingAndPot => {
+                let thigh = if let AtHip::Ring(t) = what { t } else { 0.0 };
+                const N: u32 = 8;
+                let (mut ps, mut tris) = (Vec::new(), Vec::new());
+                for i in 0..N {
+                    let a = std::f64::consts::TAU * i as f64 / N as f64;
+                    for r in [0.012, 0.02] {
+                        ps.push(Vec3 { x: c.x, y: c.y + r * a.cos(), z: c.z + r * a.sin() });
+                    }
+                    let (a0, a1, b0, b1) = (2 * i, 2 * i + 1, 2 * ((i + 1) % N), 2 * ((i + 1) % N) + 1);
+                    tris.extend([[a0, a1, b1], [a0, b1, b0]]);
+                }
+                add(&mut f, &ps, &|_| vec![(hips, 1.0 - thigh), (leg, thigh)], &tris);
+                if what == AtHip::RingAndPot {
+                    // Its top half a millimetre under the ring's lowest point.
+                    let m = Vec3 { x: c.x, y: c.y - 0.0205 - 0.015, z: c.z };
+                    let d = |x: f64, y: f64, z: f64| Vec3 { x: m.x + x, y: m.y + y, z: m.z + z };
+                    let ps = [
+                        d(0.0, 0.015, 0.0),
+                        d(0.002, 0.0, 0.0),
+                        d(0.0, 0.0, 0.01),
+                        d(-0.002, 0.0, 0.0),
+                        d(0.0, 0.0, -0.01),
+                        d(0.0, -0.015, 0.0),
+                    ];
+                    let tris = [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1], [5, 2, 1], [5, 3, 2], [5, 4, 3], [5, 1, 4]];
+                    add(&mut f, &ps, &|_| vec![(leg, 1.0)], &tris);
+                }
+            }
+            AtHip::Block => {
+                let mut ps = Vec::new();
+                for x in [-0.006, 0.014] {
+                    for y in [0.02, -0.02] {
+                        for z in [-0.012, 0.012] {
+                            ps.push(Vec3 { x: c.x + side * x, y: c.y + y, z: c.z + z });
+                        }
+                    }
+                }
+                let tris = [
+                    [0, 1, 3],
+                    [0, 3, 2],
+                    [4, 6, 7],
+                    [4, 7, 5],
+                    [0, 4, 5],
+                    [0, 5, 1],
+                    [2, 3, 7],
+                    [2, 7, 6],
+                    [0, 2, 6],
+                    [0, 6, 4],
+                    [1, 5, 7],
+                    [1, 7, 3],
+                ];
+                let top = c.y;
+                add(&mut f, &ps, &|p| if p.y > top { vec![(hips, 1.0)] } else { vec![(hips, 0.3), (leg, 0.7)] }, &tris);
+            }
         }
     }
-    (f, rings)
+    (f, added)
 }
 
 fn rig(bone: &str) -> Rig {
@@ -112,10 +177,15 @@ fn gap_growth(r: &Rig, w: &Weights) -> f64 {
 }
 
 fn adrift(r: &Rig, w: &Weights) -> usize {
+    found(r, w, "adrift")
+}
+
+/// How many failing findings of this kind the check reports.
+fn found(r: &Rig, w: &Weights, kind: &str) -> usize {
     let ev = evaluate(&r.model, &r.ctx, w);
     let rep = build("t", &r.model, &r.ctx, &ev);
     let sec = owner::assess(&r.model, &r.ctx, &ev, &rep, w, false, "", Vec::new(), String::new());
-    sec.findings.iter().filter(|f| f.kind == "adrift" && f.severity == "fail").count()
+    sec.findings.iter().filter(|f| f.kind == kind && f.severity == "fail").count()
 }
 
 #[test]
@@ -155,7 +225,7 @@ fn the_check_sees_bows_that_float_off() {
 fn fix_brings_rings_home_to_the_hips() {
     // Bound half to the thigh, a ring leaves the hip it hangs on when the
     // leg lifts.
-    let r = rig_of(with_rings(0.5));
+    let r = rig_of(with_at_hips(AtHip::Ring(0.5)));
     assert_eq!(adrift(&r, &r.model.weights), 2, "the check missed rings pulled off the hips by the thighs");
     let res = fix("rings", &r.model, &r.ctx, &FixOpts::default());
     assert_eq!(adrift(&r, &res.weights), 0, "after the fix a ring still comes away from the hip");
@@ -178,8 +248,41 @@ fn fix_brings_rings_home_to_the_hips() {
     }
     assert_eq!(res.fix.loose_parts_homed, 2);
     // Rings that hang right are left as they are.
-    let good = rig_of(with_rings(0.0));
+    let good = rig_of(with_at_hips(AtHip::Ring(0.0)));
     assert_eq!(adrift(&good, &good.model.weights), 0, "the check flags rings bound to the hips they hang on");
     let res = fix("rings", &good.model, &good.ctx, &FixOpts::default());
     assert!(good.bows.iter().all(|&v| res.weights[v] == good.model.weights[v]), "the fix changed rings that hung right");
+}
+
+#[test]
+fn a_pot_comes_home_with_its_ring() {
+    // The ring hangs right, on the hips; the pot under it is bound to the
+    // thigh it lies against, and leaves its ring when the leg lifts.
+    let r = rig_of(with_at_hips(AtHip::RingAndPot));
+    let loose = owner::loose_parts(&r.model, owner::height(&r.model));
+    assert_eq!(loose.len(), 4, "two rings and two pots");
+    assert_eq!(loose.iter().filter(|l| l.host.is_some()).count(), 2, "each pot hangs from its ring, not from the thigh beside it");
+    assert_eq!(adrift(&r, &r.model.weights), 2, "the check missed pots leaving their rings");
+    let res = fix("pots", &r.model, &r.ctx, &FixOpts::default());
+    assert_eq!(adrift(&r, &res.weights), 0, "after the fix a pot still leaves its ring");
+    // Ring and pot move together: 16 vertices of ring, then 6 of pot.
+    for part in r.bows.chunks(22) {
+        assert!(part.iter().all(|&v| res.weights[v] == res.weights[part[0]]), "a pot does not move with its ring");
+        assert!(part[..16].iter().all(|&v| res.weights[v] == r.model.weights[v]), "the fix changed a ring that hung right");
+    }
+}
+
+#[test]
+fn a_loose_part_that_bends_moves_as_one() {
+    // Its top on the hips and its bottom on the thigh: it stays where it
+    // sits, but folds when the leg lifts.
+    let r = rig_of(with_at_hips(AtHip::Block));
+    assert_eq!(adrift(&r, &r.model.weights), 0, "a block held at its top is not adrift");
+    assert_eq!(found(&r, &r.model.weights, "stiff_bends"), 2, "the check missed blocks folding at the hips");
+    let res = fix("blocks", &r.model, &r.ctx, &FixOpts::default());
+    assert_eq!(found(&r, &res.weights, "stiff_bends"), 0, "after the fix a block still folds");
+    assert_eq!(adrift(&r, &res.weights), 0, "after the fix a block comes away from the hip");
+    for part in r.bows.chunks(8) {
+        assert!(part.iter().all(|&v| res.weights[v] == res.weights[part[0]]), "a block's vertices do not move as one");
+    }
 }

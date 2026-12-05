@@ -145,9 +145,10 @@ FIX:
   writes anything worse than the input, and no region gains a failing
   finding. Writes <out>.report.json (or --report path) with before/after
   numbers (`pick_exact`: false if the search hit its node budget).
-  A small loose part that comes away from what it sits on (adrift: a ring
-  on a belt bound half to the thigh) is given the weights of the body
-  under it and moves as one (candidate `loose-home`).
+  A small loose part that comes away from what it sits on or hangs from
+  (adrift: a ring on a belt bound half to the thigh, the pot under it
+  bound to the thigh) or that bends is given the weights under its
+  contact and moves as one with it (candidate `loose-home`).
   --method      auto (every method, default), or one or more of
                 smooth,geodesic,transfer,optimize (comma-separated)
   --source      known-good rigged base to transfer weights from
