@@ -10,10 +10,12 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 mod candidates;
+mod cloth;
 mod helpers;
 mod picking;
 
 pub use candidates::{cleanup, crotch_to_pelvis, external, geodesic, joint_bands, map_joints, mirror, optimize, own_bones, transfer};
+pub use cloth::hang_cloth;
 pub use helpers::{dilate, distances, grow, passes, smooth, widths};
 
 use helpers::{drop_small_clusters, is_piece};
@@ -324,6 +326,9 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
                 if leg_or_hips_failing && let Some(wc) = crotch_to_pelvis(model) {
                     push("crotch-to-pelvis".into(), wc, &mut cands);
                     pushed_crotch = true;
+                }
+                if let Some(wh) = hang_cloth(model, ctx, o.motion) {
+                    push("hang-cloth".into(), wh, &mut cands);
                 }
             }
             Method::Geodesic => {
@@ -651,6 +656,26 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         true
     };
     let mut valid = consider(&mut kept, &choice, &w);
+    // Hanging cloth runs across regions (a sash from the belt down the
+    // thigh, a cape's hem from the back onto the thigh): cut at a region
+    // border it tears there. So it is also offered whole on the repair
+    // area (the regions with findings), judged like the plans above.
+    if o.headline_guard
+        && let Some(c) = cands.iter().position(|c| c.name == "hang-cloth")
+    {
+        let ch: Vec<usize> = (0..nr).map(|r| if failing[r] { c } else { 0 }).collect();
+        let wh = blend(model, ctx, &cands, &ch, &active, seam);
+        // Under the same rule as every plan: no region above 1.1x its
+        // input energy.
+        let re = region_energy(ctx, &evaluate_with(model, ctx, &wh, false));
+        let over: Vec<usize> = (0..nr).filter(|&r| re[r] > orig_e[r] * 1.1 + 0.01).collect();
+        let ok = over.is_empty() && consider(&mut kept, &ch, &wh);
+        if debug {
+            let over: Vec<String> =
+                over.iter().map(|&r| format!("{} {:.4}>{:.4}", ctx.regions[r].label, re[r], orig_e[r] * 1.1 + 0.01)).collect();
+            eprintln!("hang-cloth whole: valid {ok}, over the cap {over:?}");
+        }
+    }
 
     // Method 4 starts from the best mixes so far: the plan picked for the
     // gate and the plan with the lowest score energy (it often clears the
