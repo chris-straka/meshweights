@@ -156,6 +156,12 @@ On a body whose fused legs were separated in mesh space (an external unfuse
 pass recording `extras.unfuse` in the GLB; see "Legs that share one shell"
 below) the fix starts from each half following its own leg, and one more
 candidate is built: `limbs-apart`.
+A small loose part that comes away from what it sits on (the check's
+`adrift`: a ring on a belt bound half to the thigh) moves as one with it:
+every vertex takes the weights of the body under its contact. The other
+candidates are built from the input with such parts already home, and
+`loose-home` is that input alone; the report counts them in
+`loose_parts_homed`.
 It writes `fixed.glb` (in place: only JOINTS_0/WEIGHTS_0 bytes change,
 never positions or bones), `fixed.report.json` (before/after per region,
 method chosen, candidate scores), and with `--sheet` the A/B picture.

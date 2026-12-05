@@ -13,7 +13,9 @@ mod candidates;
 mod helpers;
 mod picking;
 
-pub use candidates::{cleanup, crotch_to_pelvis, external, geodesic, joint_bands, map_joints, mirror, optimize, own_bones, transfer};
+pub use candidates::{
+    cleanup, crotch_to_pelvis, external, geodesic, joint_bands, loose_home, map_joints, mirror, optimize, own_bones, transfer,
+};
 pub use helpers::{dilate, distances, grow, passes, smooth, widths};
 
 use helpers::{drop_small_clusters, is_piece};
@@ -139,6 +141,14 @@ pub struct FixReport {
     /// never returns more than the input on any group.
     pub tears_before: BTreeMap<String, f64>,
     pub tears_after: BTreeMap<String, f64>,
+    /// Small loose parts (a ring on a belt, a lace's bow) that came away
+    /// from what they sit on in the input and no longer do.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub loose_parts_homed: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 pub struct FixResult {
@@ -290,6 +300,28 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         let e: Vec<f64> = (0..model.nverts()).map(|v| if mask[v] { part.energy[v] } else { base_v[v] }).collect();
         (region_energy_of(ctx, &e), part.flags, dirty_r)
     };
+    let mut groups: Vec<(&Ctx, bool)> = vec![(ctx, false)];
+    if let Some(m) = o.motion {
+        groups.push((m, true));
+    }
+    // Small loose parts that come away from what they sit on (a ring on a
+    // belt bound half to the thigh): the candidates are built from the
+    // input with those already home. Left as they are, a candidate that
+    // reads weights off the nearest surface (mirror, transfer) takes the
+    // part's weights for the skin under it, and the part then "sits"
+    // on skin dragged along with it. The input itself stays candidate 0.
+    let adrift0 =
+        if o.headline_guard && o.methods.contains(&Method::Smooth) { loose_home(model, &groups, &model.weights) } else { Vec::new() };
+    let homed_model = (!adrift0.is_empty()).then(|| {
+        let mut m = model.clone();
+        for (vs, home) in &adrift0 {
+            for &v in vs {
+                m.weights[v as usize] = home.clone();
+            }
+        }
+        m
+    });
+    let cmodel = homed_model.as_ref().unwrap_or(model);
     let mut cands: Vec<Candidate> = Vec::new();
     // Candidates are scored as they will be applied: only on the active
     // area (seam-blended), the input everywhere else.
@@ -308,31 +340,36 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         cands.push(Candidate { name, w, region_e });
     };
     push("original".into(), model.weights.clone(), &mut cands);
+    // The input with only its loose parts home: the smallest change that
+    // clears them, so a region with nothing else to repair takes this.
+    if let Some(m) = &homed_model {
+        push("loose-home".into(), m.weights.clone(), &mut cands);
+    }
     let match_dist = 0.03;
     let mut pushed_crotch = false;
     for &m in &o.methods {
         match m {
             Method::Smooth => {
-                push("despeckle".into(), cleanup(model, ctx, &ev0, false), &mut cands);
-                push("smooth".into(), cleanup(model, ctx, &ev0, true), &mut cands);
+                push("despeckle".into(), cleanup(cmodel, ctx, &ev0, false), &mut cands);
+                push("smooth".into(), cleanup(cmodel, ctx, &ev0, true), &mut cands);
                 if o.headline_guard {
-                    push("own-bones".into(), own_bones(model, ctx), &mut cands);
+                    push("own-bones".into(), own_bones(cmodel, ctx), &mut cands);
                 }
                 let hips_name = model.skel.anatomy.roles.get("hips").and_then(|v| v.first()).map(|&j| model.skel.names[j].as_str());
                 let leg_or_hips_failing = (0..nr)
                     .any(|r| failing[r] && (ctx.regions[r].name.contains("thigh") || Some(ctx.regions[r].name.as_str()) == hips_name));
-                if leg_or_hips_failing && let Some(wc) = crotch_to_pelvis(model) {
+                if leg_or_hips_failing && let Some(wc) = crotch_to_pelvis(cmodel) {
                     push("crotch-to-pelvis".into(), wc, &mut cands);
                     pushed_crotch = true;
                 }
             }
             Method::Geodesic => {
-                push("geodesic".into(), geodesic(model, ctx), &mut cands);
-                push("geodesic-band".into(), joint_bands(model, ctx), &mut cands);
+                push("geodesic".into(), geodesic(cmodel, ctx), &mut cands);
+                push("geodesic-band".into(), joint_bands(cmodel, ctx), &mut cands);
             }
             Method::Transfer => push(
                 if o.source.is_some() { "transfer".into() } else { "transfer(pieces)".into() },
-                transfer(model, ctx, o.source, match_dist),
+                transfer(cmodel, ctx, o.source, match_dist),
                 &mut cands,
             ),
             Method::Optimize => {}
@@ -342,17 +379,17 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
     // carry no weight in the input); the helper band weights them, alone
     // and refined by optimize (helpers.rs).
     if !model.skel.helpers.is_empty() {
-        let rb = crate::helpers::reassign(&model.skel, &model.weights);
+        let rb = crate::helpers::reassign(&cmodel.skel, &cmodel.weights);
         if o.methods.contains(&Method::Optimize) {
             let (ev_r, _) = score(&rb);
-            push("helper-reblend+optimize".into(), optimize(model, ctx, &rb, &ev_r), &mut cands);
+            push("helper-reblend+optimize".into(), optimize(cmodel, ctx, &rb, &ev_r), &mut cands);
         }
         push("helper-reblend".into(), rb, &mut cands);
         for (tag, width) in [("arm-band", 1.0), ("arm-band-narrow", 0.7)] {
-            let aw = crate::helpers::arm_shoulder_band(model, ctx, &model.weights, width);
+            let aw = crate::helpers::arm_shoulder_band(cmodel, ctx, &cmodel.weights, width);
             if o.methods.contains(&Method::Optimize) {
                 let (ev_a, _) = score(&aw);
-                push(format!("{tag}+optimize"), optimize(model, ctx, &aw, &ev_a), &mut cands);
+                push(format!("{tag}+optimize"), optimize(cmodel, ctx, &aw, &ev_a), &mut cands);
             }
             push(tag.into(), aw, &mut cands);
         }
@@ -360,10 +397,10 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         // and the rig (wider trades stretch for collapse), so three widths
         // are scored and the pick keeps whichever repairs best.
         for (tag, width) in [("", 1.0), ("-narrow", 0.7), ("-wide", 1.4)] {
-            let bw = crate::helpers::band(model, ctx, &model.weights, width);
+            let bw = crate::helpers::band(cmodel, ctx, &cmodel.weights, width);
             if o.methods.contains(&Method::Optimize) {
                 let (ev_b, _) = score(&bw);
-                push(format!("helper-band{tag}+optimize"), optimize(model, ctx, &bw, &ev_b), &mut cands);
+                push(format!("helper-band{tag}+optimize"), optimize(cmodel, ctx, &bw, &ev_b), &mut cands);
             }
             push(format!("helper-band{tag}"), bw, &mut cands);
         }
@@ -374,16 +411,16 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
     // already given each half to its own leg (`unfuse::cut_start`: the
     // weights a cut leaves are interpolated across it and mean nothing).
     // A body that was not cut gets no such candidate.
-    let apart = crate::unfuse::limbs_apart(model, &model.weights);
-    if apart != model.weights {
+    let apart = crate::unfuse::limbs_apart(cmodel, &cmodel.weights);
+    if apart != cmodel.weights {
         if o.methods.contains(&Method::Optimize) {
             let (ev_b, _) = score(&apart);
-            push("limbs-apart+optimize".into(), optimize(model, ctx, &apart, &ev_b), &mut cands);
+            push("limbs-apart+optimize".into(), optimize(cmodel, ctx, &apart, &ev_b), &mut cands);
         }
         push("limbs-apart".into(), apart, &mut cands);
     }
     for (name, other) in &o.external {
-        push(format!("external:{name}"), external(model, ctx, other, match_dist), &mut cands);
+        push(format!("external:{name}"), external(cmodel, ctx, other, match_dist), &mut cands);
     }
 
     // -------------------------------------------------------------- picking
@@ -585,10 +622,6 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         (1..cands.len()).filter(|&c| useful(&cands[c])).flat_map(|c| measure(&cands, c, &input_base)).collect();
     let p1 = problem(moves.clone(), 0.01);
     let (mut choice, mut w, mut best_real, mut exact) = choose(&cands, &p1, "pick 1", &input_base.choice);
-    let mut groups: Vec<(&Ctx, bool)> = vec![(ctx, false)];
-    if let Some(m) = o.motion {
-        groups.push((m, true));
-    }
     let area = crate::owner::vertex_areas(model);
     let total_area: f64 = area.iter().sum::<f64>().max(1e-12);
     let tears_pct = |wt: &Weights| -> Vec<f64> {
@@ -801,11 +834,11 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
     // where they actually reduce torn skin, without letting the continuous
     // ROM energy search overwrite symmetric healthy limbs (CesiumMan, MPFB).
     if o.headline_guard && o.methods.contains(&Method::Smooth) {
-        if !pushed_crotch && let Some(wc) = crotch_to_pelvis(model) {
+        if !pushed_crotch && let Some(wc) = crotch_to_pelvis(cmodel) {
             push("crotch-to-pelvis".into(), wc, &mut cands);
         }
         for (name, from_left) in [("mirror-left", true), ("mirror-right", false)] {
-            if let Some(wm) = mirror(model, from_left) {
+            if let Some(wm) = mirror(cmodel, from_left) {
                 push(name.into(), wm, &mut cands);
             }
         }
@@ -940,6 +973,53 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
             }
         }
     }
+    // Loose parts home: a small loose part that still comes away from what
+    // it sits on (its region kept the input, or the skin under it changed)
+    // moves as one with it, on top of whatever the regions took: its
+    // host's weights as they are now. All such parts at once, then one by one; each kept only under
+    // the rules above (tears no worse on any pose group and less in all,
+    // no new failing finding, a passing rig stays passing, no region past
+    // its energy cap).
+    if o.headline_guard && o.methods.contains(&Method::Smooth) {
+        let parts = loose_home(model, &groups, &w);
+        let trials: Vec<Vec<usize>> = match parts.len() {
+            0 => Vec::new(),
+            1 => vec![vec![0]],
+            n => std::iter::once((0..n).collect()).chain((0..n).map(|i| vec![i])).collect(),
+        };
+        let mut done = vec![false; parts.len()];
+        for trial in trials {
+            if trial.iter().all(|&i| done[i]) {
+                continue;
+            }
+            let mut wl = w.clone();
+            for &i in trial.iter().filter(|&&i| !done[i]) {
+                for &v in &parts[i].0 {
+                    wl[v as usize] = parts[i].1.clone();
+                }
+            }
+            model.lock_rigid(&mut wl);
+            let (t_cur, t_new) = (tears_pct(&w), tears_pct(&wl));
+            if t_new.iter().zip(&t_cur).any(|(a, b)| *a > *b + 1e-9) || t_new.iter().sum::<f64>() + 1e-9 >= t_cur.iter().sum::<f64>() {
+                continue;
+            }
+            let ev2 = evaluate(model, ctx, &wl);
+            let rep2 = build(file, model, ctx, &ev2);
+            let (re_cur, re2) = (region_energy(ctx, &ev), region_energy(ctx, &ev2));
+            if new_fails(&rep2) || (rep1.pass && !rep2.pass) || (0..nr).any(|r| re2[r] > orig_e[r].max(re_cur[r]) * 1.1 + 0.01 + 1e-9) {
+                continue;
+            }
+            for &i in &trial {
+                done[i] = true;
+            }
+            w = wl;
+            ev = ev2;
+            rep1 = rep2;
+        }
+        if !parts.is_empty() && std::env::var_os("WF_DEBUG").is_some() {
+            eprintln!("loose parts home: {} of {}", done.iter().filter(|&&d| d).count(), parts.len());
+        }
+    }
     if o.headline_guard && w != model.weights {
         let (wg, back) = crate::owner::guard(model, &groups, &model.weights, &w);
         if wg != w {
@@ -1032,6 +1112,12 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         findings_after: rep1.findings.clone(),
         tears_before: names.iter().cloned().zip(tears.0.iter().map(|x| (x * 100.0).round() / 100.0 + 0.0)).collect(),
         tears_after: names.iter().cloned().zip(tears.1.iter().map(|x| (x * 100.0).round() / 100.0 + 0.0)).collect(),
+        loose_parts_homed: if adrift0.is_empty() {
+            0
+        } else {
+            let left = loose_home(model, &groups, &w);
+            adrift0.iter().filter(|a| !left.iter().any(|l| l.0 == a.0)).count()
+        },
     };
     FixResult { weights: w, eval: ev, report_before: rep0, report_after: rep1, fix, torn_cm2 }
 }

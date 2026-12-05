@@ -240,6 +240,41 @@ pub fn own_bones(model: &Model, ctx: &Ctx) -> Weights {
     prune_all(&smooth(model, &w, &patch, 2, 0.5))
 }
 
+/// Small loose parts that come away from what they sit on in some pose
+/// (the check's `adrift`: a ring on a belt bound half to the thigh, a bow
+/// bound to the hips) move as one with it: every vertex of the part takes
+/// the mean weights of the body under the part's contact. One entry per
+/// such part: its vertices and their new weights.
+pub fn loose_home(model: &Model, groups: &[(&Ctx, bool)], w: &Weights) -> Vec<(Vec<u32>, VW)> {
+    let h = crate::owner::height(model);
+    let k = crate::owner::BODY_M / h;
+    let limit = crate::owner::Thresholds::default().adrift_m;
+    let mut out = Vec::new();
+    for l in crate::owner::loose_parts(model, h) {
+        let away = |mats: &Vec<crate::math::Mat4>| l.comes_away(|v| crate::skin::lbs_vertex(mats, &w[v as usize], model.rest[v as usize]));
+        let adrift = groups.iter().any(|(c, _)| {
+            c.mats.iter().any(|mats| {
+                let g = away(mats);
+                g.is_finite() && g * k > limit
+            })
+        });
+        if !adrift {
+            continue;
+        }
+        let mut home: std::collections::BTreeMap<u32, f64> = std::collections::BTreeMap::new();
+        for &(_, b, _) in &l.contact {
+            for &(j, x) in &w[b as usize] {
+                *home.entry(j).or_insert(0.0) += x;
+            }
+        }
+        let home = prune_vw(&home.into_iter().collect(), 4, 0.01);
+        if !home.is_empty() {
+            out.push((l.verts, home));
+        }
+    }
+    out
+}
+
 /// The fused crotch (every generated cast rig: inner-thigh skin moving with
 /// the other thigh, 7-47 cm): on a leg's skin, weight on the other leg
 /// (its thigh and everything under it) goes to the pelvis instead, then two

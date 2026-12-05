@@ -42,11 +42,49 @@ fn with_bows(bone: &str) -> (Fixture, Vec<Vec3>) {
 struct Rig {
     model: Model,
     ctx: Ctx,
+    /// The loose parts' vertices, in the order they were added.
     bows: Vec<usize>,
 }
 
+/// The clean mannequin with a ring hanging at each hip, a few
+/// millimetres off the skin: a flat loop bound part to the hips and
+/// `thigh` of it to the thigh of its side.
+fn with_rings(thigh: f64) -> (Fixture, Vec<Vec3>) {
+    let mut f = fixtures::build("clean");
+    let mut rings = Vec::new();
+    for (side, sfx) in [(1.0, "L"), (-1.0, "R")] {
+        let j = |n: &str| f.bones.iter().position(|b| b.name == n).unwrap() as u32;
+        let (hips, leg) = (j("DEF-spine"), j(&format!("DEF-thigh.{sfx}")));
+        // The outermost skin of the hips on this side, above the hip joint.
+        let torso = |w: &[(u32, f64)]| w.iter().all(|e| f.bones[e.0 as usize].name.starts_with("DEF-spine"));
+        let at = (0..f.body_pos.len())
+            .filter(|&v| torso(&f.body_w[v]) && (0.98..1.03).contains(&f.body_pos[v].y) && f.body_pos[v].z.abs() < 0.03)
+            .max_by(|&a, &b| (side * f.body_pos[a].x).total_cmp(&(side * f.body_pos[b].x)))
+            .expect("skin at the side of the hips");
+        let c = Vec3 { x: f.body_pos[at].x + side * 0.006, y: f.body_pos[at].y, z: f.body_pos[at].z };
+        let base = f.body_pos.len() as u32;
+        const N: u32 = 8;
+        for i in 0..N {
+            let a = std::f64::consts::TAU * i as f64 / N as f64;
+            for r in [0.012, 0.02] {
+                let p = Vec3 { x: c.x, y: c.y + r * a.cos(), z: c.z + r * a.sin() };
+                rings.push(p);
+                f.body_pos.push(p);
+                f.body_w.push(vec![(hips, 1.0 - thigh), (leg, thigh)]);
+            }
+            let (a0, a1, b0, b1) = (base + 2 * i, base + 2 * i + 1, base + 2 * ((i + 1) % N), base + 2 * ((i + 1) % N) + 1);
+            f.body_tris.push([a0, a1, b1]);
+            f.body_tris.push([a0, b1, b0]);
+        }
+    }
+    (f, rings)
+}
+
 fn rig(bone: &str) -> Rig {
-    let (f, bows) = with_bows(bone);
+    rig_of(with_bows(bone))
+}
+
+fn rig_of((f, bows): (Fixture, Vec<Vec3>)) -> Rig {
     let model = Model::from_glb(fixtures::to_glb(&f)).unwrap();
     let ctx = Ctx::new(&model, &CtxOpts { clips: false, ..Default::default() });
     let bows =
@@ -111,4 +149,37 @@ fn the_check_sees_bows_that_float_off() {
     // Bound to the shins they sit on, nothing is found.
     let good = rig("shin");
     assert_eq!(adrift(&good, &good.model.weights), 0, "the check flags bows that stay on their shins");
+}
+
+#[test]
+fn fix_brings_rings_home_to_the_hips() {
+    // Bound half to the thigh, a ring leaves the hip it hangs on when the
+    // leg lifts.
+    let r = rig_of(with_rings(0.5));
+    assert_eq!(adrift(&r, &r.model.weights), 2, "the check missed rings pulled off the hips by the thighs");
+    let res = fix("rings", &r.model, &r.ctx, &FixOpts::default());
+    assert_eq!(adrift(&r, &res.weights), 0, "after the fix a ring still comes away from the hip");
+    // Each moves as one: a ring does not bend.
+    for ring in r.bows.chunks(16) {
+        assert!(ring.iter().all(|&v| res.weights[v] == res.weights[ring[0]]), "a ring's vertices do not move as one");
+    }
+    // The ring went to the hip, not the hip to the ring: the skin under
+    // it does not start moving with the leg.
+    for l in owner::loose_parts(&r.model, owner::height(&r.model)) {
+        for &(_, b, _) in &l.contact {
+            let leg =
+                |w: &Weights| w[b as usize].iter().filter(|e| r.model.skel.names[e.0 as usize].contains("thigh")).map(|e| e.1).sum::<f64>();
+            assert!(
+                leg(&res.weights) < leg(&r.model.weights) + 0.05,
+                "the skin under a ring took the thigh: {:.2} of its weight",
+                leg(&res.weights)
+            );
+        }
+    }
+    assert_eq!(res.fix.loose_parts_homed, 2);
+    // Rings that hang right are left as they are.
+    let good = rig_of(with_rings(0.0));
+    assert_eq!(adrift(&good, &good.model.weights), 0, "the check flags rings bound to the hips they hang on");
+    let res = fix("rings", &good.model, &good.ctx, &FixOpts::default());
+    assert!(good.bows.iter().all(|&v| res.weights[v] == good.model.weights[v]), "the fix changed rings that hung right");
 }

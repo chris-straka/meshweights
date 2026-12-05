@@ -91,6 +91,7 @@ pub struct Prim {
     pub raw_rows: Option<Vec<([f64; 4], [f64; 4])>>,
 }
 
+#[derive(Clone)]
 pub struct Model {
     pub glb: Glb,
     pub skel: Skeleton,

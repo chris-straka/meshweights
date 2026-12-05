@@ -333,6 +333,15 @@ pub struct Loose {
     pub contact: Vec<(u32, u32, f64)>,
 }
 
+impl Loose {
+    /// How much farther the part is from what it sits on than at rest,
+    /// where it touches, with every vertex at `at` (model units): the
+    /// least over its contact, so a part that only tilts does not count.
+    pub fn comes_away(&self, at: impl Fn(u32) -> Vec3) -> f64 {
+        self.contact.iter().map(|&(v, b, gap)| (at(v) - at(b)).len() - gap).fold(f64::INFINITY, f64::min)
+    }
+}
+
 /// Small loose shells of the body's own mesh that sit on one of its big
 /// shells (a lace's bow on a boot, a buckle on a belt, a button): within
 /// `LOOSE_SITS` of the height of it at rest. Named pieces and rigid parts
@@ -756,11 +765,7 @@ pub fn assess(
                 .iter()
                 .enumerate()
                 .filter_map(|(li, l)| {
-                    let grow = l
-                        .contact
-                        .iter()
-                        .map(|&(v, b, gap)| (posed[v as usize] - posed[b as usize]).len() - gap)
-                        .fold(f64::INFINITY, f64::min);
+                    let grow = l.comes_away(|v| posed[v as usize]);
                     (grow.is_finite() && grow * k > th.adrift_m).then_some((li, grow * k))
                 })
                 .collect();

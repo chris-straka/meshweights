@@ -20,6 +20,7 @@ pub fn err<T>(msg: impl Into<String>) -> Result<T> {
     Err(Error(msg.into()))
 }
 
+#[derive(Clone)]
 pub struct Glb {
     pub json: Value,
     pub bin: Vec<u8>,
