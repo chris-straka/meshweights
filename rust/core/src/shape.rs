@@ -83,6 +83,13 @@ pub struct Faces {
 pub type Flags = Vec<(u32, u8)>;
 
 impl Faces {
+    /// Two middling faces of this mesh, in cm^2.
+    pub fn two(&self) -> f64 {
+        let mut a = self.cm2.clone();
+        a.sort_by(f64::total_cmp);
+        2.0 * a.get(a.len() / 2).copied().unwrap_or(0.0)
+    }
+
     /// `torn`: the stretch limit (`metrics::Thresholds::stretch`).
     pub fn new(model: &Model, torn: f64) -> Faces {
         let k = BODY_M / height(model);
@@ -180,6 +187,14 @@ pub fn slack(bit: u8, before: f64) -> f64 {
     if bit == S_TORN { (0.1 * before).max(2.0) } else { (0.15 * before).max(5.0) }
 }
 
+/// The torn skin a patch may add to a pose that holds `before` of it: the
+/// slack, and never less than two faces of the mesh (a body of 2,000
+/// vertices has faces of 5 to 10 cm^2: one flipping over the line is not
+/// a tear made).
+pub fn torn_slack(faces: &Faces, before: f64) -> f64 {
+    slack(S_TORN, before).max(faces.two())
+}
+
 /// Whether `after` is worse than `before` in some pose, and the first such
 /// pose in words.
 pub fn worse(before: &[PoseShape], after: &[PoseShape]) -> Option<String> {
@@ -210,7 +225,8 @@ pub struct Guarded {
     /// Patches given the input's weights back.
     pub back: Vec<PutBack>,
     /// Patches kept though some pose shows more stretched skin with them,
-    /// because they take more than twice that much skin out of the tears.
+    /// because they take more than twice that much skin out of the tears
+    /// and tear none (`why`: the pose that pays most).
     pub traded: Vec<PutBack>,
 }
 
@@ -224,8 +240,11 @@ fn weight_of(flags: u8) -> f64 {
 /// the game's clips, the stretched skin a patch adds (torn skin counted
 /// four times; skin it un-stretches taken off) may be no more than the
 /// slack (`slack`) plus half the skin it takes out of the tears (the
-/// failing findings, on it and its rim). A patch over that gets the
-/// input's weights back, round after round. A patch put back is exactly
+/// failing findings, on it and its rim). Torn skin is not for trading: a
+/// patch that adds more of it to a pose than `torn_slack` goes back
+/// whatever it mends (a patch kept for mending a shin's tears had opened
+/// a hole at the hip in a crouch). A patch over either gets the input's
+/// weights back, round after round. A patch put back is exactly
 /// the input there, so the rounds end.
 ///
 /// Half: on the characters this was set on (2026-12-09) a repair that
@@ -265,7 +284,8 @@ pub fn guard(model: &Model, groups: &[(&Ctx, bool)], input: &Weights, output: &W
     let torn_in: Vec<Vec<bool>> = groups.iter().map(|&(c, m)| crate::owner::torn(model, c, input, m)).collect();
     let mut cur = output.clone();
     let mut why: Vec<Option<String>> = vec![None; patches.len()];
-    let mut trade: Vec<Option<String>> = vec![None; patches.len()];
+    let mut trade: Vec<Option<(f64, String)>> = vec![None; patches.len()];
+    let torn_of = |fl: u8| (fl & S_TORN != 0) as u8 as f64;
     let mut dense = vec![0u8; model.tris.len()];
     for _ in 0..=patches.len() {
         // (patch, over by, reason) for every patch over its allowance.
@@ -290,10 +310,12 @@ pub fn guard(model: &Model, groups: &[(&Ctx, bool)], input: &Weights, output: &W
                     dense[f as usize] = fl;
                 }
                 let mut cost = vec![0.0f64; patches.len()];
+                let mut ripped = vec![0.0f64; patches.len()];
                 let patch_at = |f: u32| model.tris[f as usize].iter().map(|&v| patch_of[v as usize]).find(|&pi| pi != usize::MAX);
                 for &(f, fl) in now_p {
                     if let Some(pi) = patch_at(f) {
                         cost[pi] += faces.cm2[f as usize] * (weight_of(fl) - weight_of(dense[f as usize]));
+                        ripped[pi] += faces.cm2[f as usize] * (torn_of(fl) - torn_of(dense[f as usize]));
                     }
                     dense[f as usize] = 0;
                 }
@@ -302,22 +324,35 @@ pub fn guard(model: &Model, groups: &[(&Ctx, bool)], input: &Weights, output: &W
                     if dense[f as usize] != 0 {
                         if let Some(pi) = patch_at(f) {
                             cost[pi] -= faces.cm2[f as usize] * weight_of(dense[f as usize]);
+                            ripped[pi] -= faces.cm2[f as usize] * torn_of(dense[f as usize]);
                         }
                         dense[f as usize] = 0;
                     }
                 }
                 let was_all: f64 = was_p.iter().map(|x| faces.cm2[x.0 as usize] * weight_of(x.1)).sum();
                 let free = slack(S_STRAINED, was_all);
+                let was_torn: f64 = was_p.iter().map(|x| faces.cm2[x.0 as usize] * torn_of(x.1)).sum();
+                let free_torn = torn_slack(&faces, was_torn);
                 for (pi, &cst) in cost.iter().enumerate() {
-                    if why[pi].is_some() || cst <= free {
+                    if why[pi].is_some() {
+                        continue;
+                    }
+                    let name = &c.poses[p].name;
+                    if ripped[pi] > free_torn {
+                        // Ahead of every stretched-skin reason for the patch.
+                        let says = format!("{name}: {:.0} cm\u{b2} more torn skin (past {:.1}x)", ripped[pi], rctx.th.stretch);
+                        over.push((pi, 1e12 + ripped[pi], says));
+                        continue;
+                    }
+                    if cst <= free {
                         continue;
                     }
                     let mended = gain[pi].max(0.0);
-                    let says = format!("{}: {cst:.0} cm\u{b2} more stretched skin, {mended:.0} cm\u{b2} less torn", c.poses[p].name);
+                    let says = format!("{name}: {cst:.0} cm\u{b2} more stretched skin, {mended:.0} cm\u{b2} less torn");
                     if cst > free + 0.5 * mended {
                         over.push((pi, cst - free - 0.5 * mended, says));
-                    } else if trade[pi].is_none() {
-                        trade[pi] = Some(says);
+                    } else if trade[pi].as_ref().is_none_or(|t| cst > t.0) {
+                        trade[pi] = Some((cst, says));
                     }
                 }
             }
@@ -350,7 +385,7 @@ pub fn guard(model: &Model, groups: &[(&Ctx, bool)], input: &Weights, output: &W
     for (i, vs) in patches.iter().enumerate() {
         let (list, reason) = match (&why[i], &trade[i]) {
             (Some(r), _) => (&mut back, r),
-            (None, Some(r)) => (&mut traded, r),
+            (None, Some((_, r))) => (&mut traded, r),
             (None, None) => continue,
         };
         let part = name(vs);

@@ -59,6 +59,15 @@ vertex's region), or the piece mesh. Score = 100 / (1 + 10·E), E = half
 the vertex-mean energy + half the worst region's; a vertex's energy is
 half its pose mean + half its worst pose.
 
+## Thresholds added later
+
+2026-12-09: `face_lag_m` 0.025 (a face held more than 2.5 cm off the head
+bone's own motion in a head turn, nod or tilt back fails as `face_lags`),
+and the posed-skin lines `shape::STRAINED` 2.0 and `shape::CRUSHED` 0.25.
+The gate (`core/tests/p0_gate.rs`) was rerun with them and passed; none of
+its fixtures has a lagging face. How they were set and on what evidence:
+`docs/rig-score.md`, "The posed skin and the face".
+
 ## Speed
 
 Fixture check 0.1–0.3 s; a 54k-vertex, 44-bone real character with 252

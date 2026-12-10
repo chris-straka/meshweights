@@ -264,15 +264,34 @@ than a slack (15% of the pose's, at least 5 cm²) plus half the skin the
 patch takes out of the tears. Half was set on the two cases above: the
 web (256 cm² more stretched skin for some 130 cm² mended) goes back, a
 change that mends several times what it stretches stays and is listed as
-a trade in the closing lines.
+a trade in the closing lines. Torn skin (past the stretch limit) is not
+for trading: a patch that adds more of it to a pose than its slack (10%
+of the pose's, at least 2 cm² and at least two middling faces of the
+mesh: one face of a 2,000-vertex body is 5 to 10 cm²) goes back whatever
+it mends. A patch kept
+for 2,380 cm² of mended shin had opened a hole at the hip in a crouch
+(torn skin 8 to 50 cm² there), plain in the picture. So no pose comes
+back with more torn skin; by stretched skin alone a pose can come back
+with more, and the closing lines say where.
+
+Where the check finds a lagging face, `fix` gives the skin of the head
+zone to the head bone (`owner::face_to_head`): wholly from 0.6 neck radii
+into the zone at the front and 2 at the back (a short blend at the nape
+stretched it in a nod), starting half a radius outside the zone at the
+front so the underside of the chin comes along. The same guard judges
+it, on its own and after the body's changes: its patches are the head's,
+so a thigh's torn skin is not laid at its door (it was, when the two were
+one patch, and two face repairs went back for it).
 
 **The face.** Generated rigs often bind the chin and jaw a quarter to a
 half to the neck bone, so the lower face stays behind when the head
 turns. Nothing caught it: torso and head blend freely under the
 wrong-bone rule. `face_lags` measures it directly: skin of the head zone
 (above the head joint, or ahead of the neck outside 1.6 neck radii and no
-lower than one radius under the joint), ahead of the joint, that the rig
-binds at least a fifth to the head's bones and at least half to head and
+lower than one radius under the joint), ahead of the joint and within
+2.4 neck radii of the upright line through it (past that it is a hood's
+rim, a hat's brim or a long beard: the first hooded character looked at
+had 1,350 cm² of hood flagged before this limit), that the rig binds at least a fifth to the head's bones and at least half to head and
 neck together, and that a pose leaves more than 2.5 cm from where the
 head bone alone would put it. The line was set by eye on 60 degree
 turns: a chin 2.3 cm behind reads as a head turning, one 7.6 cm behind as

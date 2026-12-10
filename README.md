@@ -94,9 +94,13 @@ two repairs that raised it showed no difference). The last line of the text (`In
 plain words: the body part, what it does, the pose and the area.
 
 **fix** is held to both: it never returns more tears than the input, and
-a patch of changed weights that leaves any pose with more stretched or
-torn skin than the input (past 10% or 2 cm² of torn skin, 15% or 5 cm²
-of stretched skin) gets the input's weights back. Where the check finds
+a patch of changed weights that adds more stretched skin to any pose
+(torn skin counted four times) than a slack (15% of the pose's, at least
+5 cm²) plus half the skin it takes out of the tears gets the input's
+weights back; a patch kept on that trade is named in the closing lines.
+Torn skin is not traded: a patch that adds more of it to a pose than 10%
+of the pose's (at least 2 cm² and two faces of the mesh) goes back
+whatever it mends. Where the check finds
 `face_lags` it gives the skin of the head to the head bone, blending into
 the neck below the jaw (`--no-face-hold` turns that off;
 `--no-shape-guard` turns the surface guard off, to see what it refused).
@@ -104,7 +108,7 @@ The first word of its closing line is `FIXED` only when nothing bad is
 left by either measure, `IMPROVED` when less skin is torn than in the
 input, else `UNCHANGED`. Its closing
 lines say what improved, what was left alone (with the pose a change made
-worse) and what could not be fixed. When every change tried made things
+worse), what could not be fixed and what was traded. When every change tried made things
 worse, the output is the input unchanged, the first line says `UNCHANGED`
 and the exit code is 1.
 

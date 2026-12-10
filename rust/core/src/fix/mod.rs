@@ -1127,49 +1127,9 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
             eprintln!("loose parts home: {} of {}", done.iter().filter(|&&d| d).count(), parts.len());
         }
     }
-    // A face that lags behind the head is given to the head bone, when
-    // that leaves less of it lagging and breaks nothing the score sees.
-    // The guards below judge it like any other change.
-    if o.headline_guard && o.hold_face {
-        let face_cm2 = |wt: &Weights| -> f64 {
-            groups
-                .iter()
-                .map(|&(c, m)| {
-                    crate::owner::section(model, c, wt, m)
-                        .findings
-                        .iter()
-                        .filter(|f| f.kind == "face_lags")
-                        .map(|f| f.area_cm2)
-                        .sum::<f64>()
-                })
-                .sum()
-        };
-        let lag = face_cm2(&w);
-        if lag > 0.0 {
-            let wf = crate::owner::face_to_head(model, &w);
-            let lag2 = if wf != w { face_cm2(&wf) } else { lag };
-            let debug = std::env::var_os("WF_DEBUG").is_some();
-            if lag2 + 1e-9 < lag {
-                let ev2 = evaluate(model, ctx, &wf);
-                let rep2 = build(file, model, ctx, &ev2);
-                if !new_fails(&rep2) && (!rep1.pass || rep2.pass) {
-                    if debug {
-                        eprintln!("face to head: lagging face {lag:.0} -> {lag2:.0} cm2");
-                    }
-                    w = wf;
-                    ev = ev2;
-                    rep1 = rep2;
-                } else if debug {
-                    eprintln!(
-                        "face to head: refused ({lag:.0} -> {lag2:.0} cm2): a region would gain a failing finding or the rig stop passing"
-                    );
-                }
-            } else if debug {
-                eprintln!("face to head: no less lagging ({lag:.0} -> {lag2:.0} cm2)");
-            }
-        }
-    }
     let mut tear_back: Vec<String> = Vec::new();
+    // Why the face was not held to the head, when it was tried and went back.
+    let mut face_back: Option<String> = None;
     let mut put_back: Vec<crate::shape::PutBack> = Vec::new();
     let mut traded: Vec<crate::shape::PutBack> = Vec::new();
     if o.headline_guard && w != model.weights {
@@ -1225,6 +1185,77 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
             rep1 = build(file, model, ctx, &ev);
         }
         put_back = back;
+    }
+    // A face that lags behind the head is given to the head bone, when
+    // that leaves less of it lagging and breaks nothing the score sees.
+    // It is judged on its own, against the weights it starts from: its
+    // patches are the head's, and what the body's changes cost or mend
+    // is not laid at its door (a face repair went back with a thigh's
+    // torn skin when the two were one patch).
+    if o.headline_guard && o.hold_face {
+        let face_cm2 = |wt: &Weights| -> f64 {
+            groups
+                .iter()
+                .map(|&(c, m)| {
+                    crate::owner::section(model, c, wt, m)
+                        .findings
+                        .iter()
+                        .filter(|f| f.kind == "face_lags")
+                        .map(|f| f.area_cm2)
+                        .sum::<f64>()
+                })
+                .sum()
+        };
+        let debug = std::env::var_os("WF_DEBUG").is_some();
+        let lag = face_cm2(&w);
+        if lag > 0.0 {
+            let mut wf = crate::owner::face_to_head(model, &w);
+            let mut said = String::new();
+            if wf != w {
+                let (wg, back) = crate::owner::guard(model, &groups, &w, &wf);
+                if wg != wf {
+                    said = format!("head: holding the face to the head bone tore more skin on {}", back.join(", "));
+                    wf = wg;
+                }
+            }
+            let mut kept: Vec<crate::shape::PutBack> = Vec::new();
+            if o.shape_guard && wf != w {
+                let g = crate::shape::guard(model, &groups, &w, &wf);
+                if let Some(b) = g.back.first() {
+                    said = format!("head: holding the face to the head bone cost more than it mended ({})", b.why);
+                }
+                kept = g.traded;
+                wf = g.weights;
+            }
+            let lag2 = if wf != w { face_cm2(&wf) } else { lag };
+            if lag2 + 1e-9 < lag {
+                let ev2 = evaluate(model, ctx, &wf);
+                let rep2 = build(file, model, ctx, &ev2);
+                if !new_fails(&rep2) && (!rep1.pass || rep2.pass) {
+                    if debug {
+                        eprintln!("face to head: lagging face {lag:.0} -> {lag2:.0} cm2");
+                    }
+                    w = wf;
+                    ev = ev2;
+                    rep1 = rep2;
+                    traded.extend(kept);
+                } else {
+                    face_back = Some("head: holding the face to the head bone would break something the score counts".to_string());
+                    if debug {
+                        eprintln!(
+                            "face to head: refused ({lag:.0} -> {lag2:.0} cm2): a region would gain a failing finding or the rig stop passing"
+                        );
+                    }
+                }
+            } else {
+                if !said.is_empty() {
+                    face_back = Some(said);
+                }
+                if debug {
+                    eprintln!("face to head: no less lagging ({lag:.0} -> {lag2:.0} cm2)");
+                }
+            }
+        }
     }
     // The score's gate, when the headline does not judge: with the guard
     // on, nothing is kept that tears more skin than the input, and the
@@ -1299,6 +1330,9 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         }
         for b in &tear_back {
             add(&mut left_alone, format!("{b}: a change there tore more skin"));
+        }
+        if let Some(f) = &face_back {
+            add(&mut left_alone, f.clone());
         }
         let before = crate::shape::by_pose(model, ctx, &model.weights);
         let after = if w == model.weights { before.clone() } else { crate::shape::by_pose(model, ctx, &w) };

@@ -143,7 +143,16 @@ pub struct HeadZone {
     /// Per vertex: how far round to the front it lies, seen from above
     /// (1 straight ahead of the head joint, 0 to the side, -1 behind).
     pub ahead: Vec<f64>,
+    /// Per vertex: distance from the upright line through the head joint,
+    /// in neck radii.
+    pub out: Vec<f64>,
 }
+
+/// The face reaches this far from the upright line through the head joint
+/// (neck radii: a nose tip is about 2, a chin 1.5). Skin further out is a
+/// hood's rim, a hat's brim or a long beard, which need not turn as one
+/// with the skull.
+const FACE_REACH: f64 = 2.4;
 
 impl HeadZone {
     /// A vertex's weight on the head's bones and on the neck's.
@@ -189,7 +198,7 @@ pub fn head_zone(model: &Model) -> Option<HeadZone> {
     let p0 = sk.head[hj];
     let (up, fwd) = (a.up.normalized(), a.forward.normalized());
     let axis = necks.first().map(|&j| p0 - sk.head[j]).filter(|d| d.len() > 1e-9).map(|d| d.normalized()).unwrap_or(up);
-    let mut z = HeadZone { head: hj, chain, neck, over: Vec::new(), depth: Vec::new(), ahead: Vec::new() };
+    let mut z = HeadZone { head: hj, chain, neck, over: Vec::new(), depth: Vec::new(), ahead: Vec::new(), out: Vec::new() };
     // The neck's radius: skin mostly on the neck, from the neck's axis.
     let mut rad: Vec<f64> = (0..model.nverts())
         .filter(|&v| z.shares(sk, &model.weights[v]).1 >= 0.5)
@@ -212,6 +221,7 @@ pub fn head_zone(model: &Model) -> Option<HeadZone> {
         z.over.push(s);
         z.depth.push(s.max(chin));
         z.ahead.push(if rho > 1e-9 { f / rho } else { 0.0 });
+        z.out.push(rho);
     }
     Some(z)
 }
@@ -237,9 +247,7 @@ pub fn face_to_head(model: &Model, w: &Weights) -> Weights {
     let Some(z) = head_zone(model) else { return w.clone() };
     let sk = &model.skel;
     let mut out = w.clone();
-    let knobs: Vec<f64> =
-        std::env::var("WF_FACE_BANDS").ok().map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
-    let (bands, margin) = if knobs.len() == 3 { ((knobs[0], knobs[1]), knobs[2]) } else { (HOLD_BAND, HOLD_MARGIN) };
+    let (bands, margin) = (HOLD_BAND, HOLD_MARGIN);
     for v in 0..model.nverts() {
         // The margin is for the front (the chin); the back keeps the zone's edge.
         let depth = z.depth[v] + margin * z.ahead[v].clamp(0.0, 1.0);
@@ -973,7 +981,13 @@ pub fn assess(
         .as_ref()
         .map(|z| {
             (0..nv)
-                .filter(|&v| z.depth[v] >= 0.0 && z.ahead[v] > 0.0 && !model.rigid[v] && !model.parts[model.vpart[v] as usize].piece)
+                .filter(|&v| {
+                    z.depth[v] >= 0.0
+                        && z.ahead[v] > 0.0
+                        && z.out[v] <= FACE_REACH
+                        && !model.rigid[v]
+                        && !model.parts[model.vpart[v] as usize].piece
+                })
                 .filter(|&v| {
                     let (wh, wn) = z.shares(sk, &model.weights[v]);
                     wh >= 0.2 && wh + wn >= 0.5

@@ -59,11 +59,38 @@ fn a_change_that_mends_nothing_may_not_stretch_a_pose() {
         // A change further over than all its patches' slack together lost a patch.
         if slacks_over(&before, &shape::by_pose(&m, &ctx, &bad.weights)) > patches(&m, &bad.weights) {
             assert!(!g.back.is_empty(), "{fault}: a pose got worse and nothing was put back");
-            assert!(g.back.iter().all(|b| !b.part.is_empty() && b.why.contains("stretched skin")), "{:?}", g.back);
+            assert!(g.back.iter().all(|b| !b.part.is_empty() && b.why.contains(" skin")), "{:?}", g.back);
             put_back += 1;
         }
     }
     assert!(put_back > 0, "no fault made a pose worse: the test shows nothing");
+}
+
+/// Torn skin is not for trading: whatever a change mends, what is kept of
+/// it adds no more torn skin to a pose than the torn slack for each patch
+/// kept. One fault's weights stand in for a repair of another's.
+#[test]
+fn no_change_is_kept_for_tearing_skin() {
+    for from in WEIGHT_FAULTS {
+        let bad = model(from);
+        let ctx = Ctx::new(&bad, &CtxOpts::default());
+        let before = shape::by_pose(&bad, &ctx, &bad.weights);
+        for to in WEIGHT_FAULTS.iter().filter(|t| *t != from) {
+            let g = shape::guard(&bad, &[(&ctx, false)], &bad.weights, &model(to).weights);
+            let kept = patches(&bad, &g.weights).max(1.0);
+            let faces = shape::Faces::new(&bad, ctx.th.stretch);
+            for (b, a) in before.iter().zip(&shape::by_pose(&bad, &ctx, &g.weights)) {
+                let over = (a.torn_cm2 - b.torn_cm2 - 0.2) / shape::torn_slack(&faces, b.torn_cm2);
+                assert!(
+                    over <= kept,
+                    "{from} -> {to}, {}: torn skin {} -> {} cm2 with {kept} patches kept",
+                    b.pose,
+                    b.torn_cm2,
+                    a.torn_cm2
+                );
+            }
+        }
+    }
 }
 
 #[test]

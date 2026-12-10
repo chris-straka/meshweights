@@ -175,15 +175,22 @@ FIX:
   keep the input's weights; if the whole still tears more, the input comes
   back. --no-headline-guard turns it off (the score alone decides)
   Shape guard (with the headline guard): the posed skin itself is
-  measured pose by pose (area stretched past 2x, torn past 3.5x); a patch
-  of changed weights that leaves any pose worse than the input (past 10%
-  or 2 cm2 of torn skin, 15% or 5 cm2 of stretched skin) gets the input's
-  weights back. --no-shape-guard turns it off, to see what it refused
+  measured pose by pose (area stretched past 2x, torn past 3.5x and
+  counted four times); a patch of changed weights that adds more of it to
+  any pose than a slack (15% of the pose's, at least 5 cm2) plus half the
+  skin it takes out of the tears gets the input's weights back. Torn
+  skin is not traded: a patch that adds more of it to a pose than 10% of
+  the pose's (at least 2 cm2 and two faces of the mesh) goes back
+  whatever it mends.
+  --no-shape-guard turns it off, to see what it refused
   Face hold (default on): where the check finds the face lagging behind
   the head (face_lags), the skin of the head is given to the head bone,
   blending into the neck below the jaw. --no-face-hold turns it off
   The closing lines say what improved, what was left alone (a change put
-  back, with the pose it made worse) and what could not be fixed. When
+  back, with the pose it made worse), what could not be fixed, and what
+  was traded (a change kept though a pose shows more stretched skin with
+  it, because it takes more than twice that much skin out of the tears
+  and tears none). When
   every change tried made things worse the output is the input, the
   first line says UNCHANGED and the exit code is 1. The first word is
   FIXED only when nothing bad is left by either measure, IMPROVED when
