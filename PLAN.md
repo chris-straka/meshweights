@@ -226,6 +226,11 @@ Checks skin weights by bending the rig (range-of-motion poses and the game’s c
   - What: fix the stale `weightforge/rust/...` fallbacks (motion `tripo_rig.py:154`, skintokens `creature_route.py:127`), in those repos.
   - Gate: `grep -rn "weightforge/rust" ../*/tools` prints nothing.
   - Who: Carbon. Needs: none.
+- **meshweights-11. Catch coarse-mesh single-vertex / hard-boundary spikes and guard `geodesic-band` on open meshes.**
+  - Why: on a coarse (~2k-tri) open humanoid (`D_OPEN_MESH`), `geodesic-band` repairing a tiny armpit sliver can paint an adjacent ribcage vertex ~99% onto `upper_arm`, causing a large visible armpit spike in `arm_up` while the sheet reports `(0)`. Four blind spots combine: long coarse rest edges (~84–137 mm) keep edge stretch under the 3.5x `D_STRETCH` threshold (2.7x in `arm_up`); even where `arms_overhead` crosses 3.5x, a 1-vertex-per-region split across `upper_arm` and `spine` regions falls below `region_min_bad = 3` (`report.rs` `finding_mask` hides it); `outlier()` (`metrics.rs`) treats a vertex touching a 1.0-weighted armpit neighbor as a hard boundary so it skips the Laplacian `kink` check; and `own_bones` (`owner.rs`) allows same-side torso-to-`upper_arm` blends while geodesic regions assign the vertex to `upper_arm`.
+  - What: (1) add a posed silhouette / Laplacian spike or absolute-displacement check (scaled to body height) that fires on coarse single-vertex hard-boundary spikes without waiting for 3.5x edge ratio or 3 vertices in the same region, and (2) guard `geodesic-band` (especially when `solid.trusted == false` / `D_OPEN_MESH`) so clearing an armpit stretch cannot create a spike or tank adjacent chest/spine scores.
+  - Gate: add a synthetic coarse-mesh single-vertex armpit-spike regression test in `rust/core/tests/` that fails on today's `main` (scores 0 bad in `arm_up`) and passes with the spike flagged in `check` and painted on `sheet`, plus `weights fix` never introduces a spike; keep the P0 gate, `never_worse.rs`, and full cargo checks (`cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo test --locked --release`) green.
+  - Who: Opus. Needs: none.
 
 ### Name
 
