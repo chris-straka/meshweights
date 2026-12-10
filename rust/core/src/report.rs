@@ -63,6 +63,10 @@ pub struct Report {
     /// measure, kept for comparison and for `fix`'s gate.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub headline: Vec<crate::owner::Section>,
+    /// What is bad in one line of plain words (`owner::verdict`); empty
+    /// without the headline.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub verdict: String,
     /// What the body was read as and anything the reading could not find.
     pub anatomy: Vec<String>,
 }
@@ -286,6 +290,7 @@ pub fn build(file: &str, model: &Model, ctx: &Ctx, ev: &Eval) -> Report {
         solid,
         thresholds: th.clone(),
         headline: Vec::new(),
+        verdict: String::new(),
         anatomy: std::iter::once(format!("body: {}", model.skel.anatomy.body.as_str()))
             .chain(model.skel.anatomy.notes.iter().cloned())
             .collect(),
@@ -321,6 +326,9 @@ pub fn text(r: &Report) -> String {
         for x in worst {
             s += &format!("  {:<28} score {:>5.1}  bad {:>5}/{}\n", x.label, x.score, x.bad, x.verts);
         }
+    }
+    if !r.verdict.is_empty() {
+        s += &format!("In short: {}\n", r.verdict);
     }
     s
 }

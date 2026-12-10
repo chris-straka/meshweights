@@ -231,6 +231,53 @@ tears most. Tests pin each (`creature_clips.rs`
 - `poses/winged.ron` and `poses/multi_limb.ron` are softer opt-in presets (`--poses`), not the default.
 - **Next empirical gate:** Re-run `bench/creature_calib.py --require-raw` end-to-end with raw un-fixed auto-rigged creature outputs (the frozen held-out creatures in `meshweights-heldout` are pre-fixed), tuned on the dev set and run once on the held-out sets. Until then the creature gate is **FAIL**.
 
+## The posed skin and the face (2026-12-09)
+
+Tears are mostly rules about which bone a piece of skin follows. On five
+generated characters `fix` took tears from about 4% to about 2%, while a
+second measure read off the posed surface alone (edge stretch and
+collapsed area per pose, plain linear skinning in numpy) said several
+poses got worse. Both were laid against close-up renders of the same
+poses before and after, same camera, in clay, with stretch painted, and
+in the character's paint. What the pictures showed:
+
+- Neither measure was right alone. Tears credited the fix for meeting
+  the bone rules and did not see what the skin then did: a wide flat web
+  of stretched skin from torso to sleeve under a raised arm, a thigh
+  coming through the tunic that used to ride on it. The second measure's
+  worst single edge jumps with one face of a 2,000-vertex body, and its
+  area past 2x also rose where the picture got smoother (a notch on a
+  buttock gone, the skin round it evenly stretched).
+- The fix trades one visible fault for another. Notches, slits and dents
+  go; webs and pass-throughs come. At whole-body size most of it is hard
+  to see.
+- More crushed area (faces under a quarter of their size) did not show
+  in the two cases looked at: the faces lie inside the fold of a bent
+  knee or hip. Less of it once came with a dent gone.
+
+So the check now also reports the **posed skin itself**, pose by pose
+(`shape.rs`): area stretched past 2x, area torn past the stretch limit,
+and, for information only, area crushed. `fix` is held to it patch by
+patch (a patch: a connected area of changed weights): in every pose, the
+stretched skin a patch adds (torn skin counted four times) may be no more
+than a slack (15% of the pose's, at least 5 cm²) plus half the skin the
+patch takes out of the tears. Half was set on the two cases above: the
+web (256 cm² more stretched skin for some 130 cm² mended) goes back, a
+change that mends several times what it stretches stays and is listed as
+a trade in the closing lines.
+
+**The face.** Generated rigs often bind the chin and jaw a quarter to a
+half to the neck bone, so the lower face stays behind when the head
+turns. Nothing caught it: torso and head blend freely under the
+wrong-bone rule. `face_lags` measures it directly: skin of the head zone
+(above the head joint, or ahead of the neck outside 1.6 neck radii and no
+lower than one radius under the joint), ahead of the joint, that the rig
+binds at least a fifth to the head's bones and at least half to head and
+neck together, and that a pose leaves more than 2.5 cm from where the
+head bone alone would put it. The line was set by eye on 60 degree
+turns: a chin 2.3 cm behind reads as a head turning, one 7.6 cm behind as
+a jaw left on the neck.
+
 ## Known limits
 
 - The Blender Studio rigs on the shelf are film rigs: their deform bones

@@ -24,6 +24,7 @@ pub mod poses;
 pub mod render;
 pub mod report;
 pub mod scene;
+pub mod shape;
 pub mod skin;
 pub mod solve;
 pub mod transfer;
@@ -100,6 +101,7 @@ pub fn check_full_with_gait(path: &Path, opts: &metrics::CtxOpts, spec: &MotionS
     }
     let sec = owner::assess(&model, &ctx, &ev, &rep, &model.weights, false, "poses", Vec::new(), "range of motion".into());
     rep.headline.push(sec);
+    rep.verdict = owner::verdict(&rep.headline);
     rep.anatomy.extend(notes);
     Ok(Checked { model, ctx, ev, rep, motion: motion_out })
 }

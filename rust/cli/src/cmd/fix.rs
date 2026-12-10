@@ -140,6 +140,8 @@ pub fn cmd_fix(a: &Args) -> ExitCode {
         all_regions: a.has("--all-regions"),
         headline_guard: !a.has("--no-headline-guard"),
         motion: motion_ctx.as_ref(),
+        hold_face: !a.has("--no-face-hold"),
+        shape_guard: !a.has("--no-shape-guard"),
     };
     let res = wf::fix::fix(&name, &model, &ctx, &fo);
     let glb = match as_read.as_ref().unwrap_or(&model).write_weights(&res.weights) {
@@ -198,7 +200,8 @@ pub fn cmd_fix(a: &Args) -> ExitCode {
     let f = &res.fix;
     println!(
         "{} {name}: score {:.1} -> {:.1}, failing findings {} -> {}, {} verts changed",
-        if f.after.pass {
+        // FIXED only when nothing bad is left by either measure.
+        if f.after.pass && f.not_fixed.is_empty() {
             "FIXED"
         } else if f.improved {
             "IMPROVED"
@@ -219,6 +222,32 @@ pub fn cmd_fix(a: &Args) -> ExitCode {
     for r in f.regions.iter().filter(|r| r.chosen != "original") {
         println!("  {:<24} {:>5.1} -> {:>5.1}  via {}", r.label, r.before, r.after, r.chosen);
     }
+    // The posed skin of the poses that changed most (never worse than the
+    // input past the guard's slack).
+    let mut skin: Vec<&wf::fix::SkinChange> = f.skin.iter().collect();
+    skin.sort_by(|a, b| (b.before.weight() - b.after.weight()).abs().total_cmp(&(a.before.weight() - a.after.weight()).abs()));
+    for s in skin.iter().filter(|s| s.before.weight() != s.after.weight()).take(4) {
+        println!(
+            "  skin in {}: stretched past 2x {:.0} -> {:.0} cm\u{b2}, torn {:.0} -> {:.0} cm\u{b2}",
+            s.pose, s.before.stretched_cm2, s.after.stretched_cm2, s.before.torn_cm2, s.after.torn_cm2
+        );
+    }
+    let list = |v: &[String]| match v.len() {
+        0 => "nothing".to_string(),
+        1..=4 => v.join("; "),
+        n => format!("{}; and {} more (the report lists them)", v[..4].join("; "), n - 4),
+    };
+    if !f.tears_before.is_empty() {
+        println!("  improved: {}", list(&f.improved_parts));
+        println!("  left alone: {}", list(&f.left_alone));
+        println!("  could not fix: {}", list(&f.not_fixed));
+        if !f.traded.is_empty() {
+            println!("  traded: {}", list(&f.traded));
+        }
+    }
+    if f.only_worse {
+        println!("  every change tried made the character worse: the output is the input, unchanged");
+    }
     println!("{out}\n{report_path}");
-    if f.after.pass { ExitCode::SUCCESS } else { ExitCode::from(1) }
+    if f.after.pass && !f.only_worse { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }

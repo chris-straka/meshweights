@@ -19,7 +19,7 @@ use crate::anatomy::Group;
 use crate::math::{Quat, Vec3};
 use crate::metrics::{Ctx, Eval};
 use crate::report::Report;
-use crate::scene::{Model, Weights};
+use crate::scene::{Model, Skeleton, Weights};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -44,6 +44,9 @@ pub struct Thresholds {
     /// Adrift: a small loose part whose gap to what it sits on grows by
     /// this much (m, on a 1.75 m body).
     pub adrift_m: f64,
+    /// Face lags: skin of the face this far (m, on a 1.75 m body) from
+    /// where the head bone alone puts it.
+    pub face_lag_m: f64,
     /// A finding needs this many vertices and this much area (cm^2).
     pub min_verts: usize,
     pub min_area_cm2: f64,
@@ -66,6 +69,10 @@ impl Default for Thresholds {
             // another bone it is centimetres off as soon as that limb
             // moves.
             adrift_m: 0.02,
+            // Set 2026-12-09 on 37 generated humanoids turned 60 degrees
+            // and looked at: a chin up to 2.3 cm behind reads as a head
+            // turning, one 7.6 cm behind as a jaw left on the neck.
+            face_lag_m: 0.025,
             min_verts: 3,
             min_area_cm2: 2.0,
         }
@@ -74,7 +81,7 @@ impl Default for Thresholds {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Finding {
-    /// wrong_bone, not_following, stiff_bends, adrift, limb_through, stretch,
+    /// wrong_bone, not_following, face_lags, stiff_bends, adrift, limb_through, stretch,
     /// volume, bleed, noise, unweighted, piece_bones, piece_follow
     pub kind: String,
     pub code: String,
@@ -109,6 +116,154 @@ pub struct Section {
     /// pair of parts).
     pub through_cm2: f64,
     pub findings: Vec<Finding>,
+    /// The posed skin itself, pose by pose (`shape.rs`): stretched and
+    /// torn area, and crushed area for information. Poses with none are
+    /// left out; of a clip's frames only the worst twelve are kept.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skin: Vec<crate::shape::PoseShape>,
+}
+
+/// The head by place: what should move as one with the head bone. Read
+/// off the rest shape and the file's own weights, so it is the same for
+/// every candidate of a repair.
+pub struct HeadZone {
+    pub head: usize,
+    /// Per joint: the head or a bone under it.
+    pub chain: Vec<bool>,
+    /// Per joint: a neck bone.
+    pub neck: Vec<bool>,
+    /// Per vertex: height over the head joint, in neck radii.
+    pub over: Vec<f64>,
+    /// Per vertex: how far into the head it lies, in neck radii. Above the
+    /// head joint that is its height; below it, skin ahead of the neck
+    /// (chin and jaw: outside 1.6 neck radii, no lower than one radius
+    /// under the joint) counts by how far it is past those lines.
+    /// Negative: neck or body.
+    pub depth: Vec<f64>,
+    /// Per vertex: how far round to the front it lies, seen from above
+    /// (1 straight ahead of the head joint, 0 to the side, -1 behind).
+    pub ahead: Vec<f64>,
+}
+
+impl HeadZone {
+    /// A vertex's weight on the head's bones and on the neck's.
+    pub fn shares(&self, sk: &Skeleton, vw: &[(u32, f64)]) -> (f64, f64) {
+        let (mut h, mut n) = (0.0, 0.0);
+        for &(j, x) in vw {
+            let o = crate::helpers::owner(sk, j as usize);
+            if self.chain[o] {
+                h += x;
+            } else if self.neck[o] {
+                n += x;
+            }
+        }
+        (h, n)
+    }
+}
+
+/// The head zone of a humanoid with a head bone.
+pub fn head_zone(model: &Model) -> Option<HeadZone> {
+    let sk = &model.skel;
+    let a = &sk.anatomy;
+    if a.body != crate::anatomy::Body::Humanoid {
+        return None;
+    }
+    let hj = *a.roles.get("head")?.first()?;
+    let nj = sk.joints.len();
+    let mut chain = vec![false; nj];
+    let mut st = vec![hj];
+    while let Some(j) = st.pop() {
+        if !chain[j] {
+            chain[j] = true;
+            st.extend(sk.jchildren[j].iter().copied());
+        }
+    }
+    let mut neck = vec![false; nj];
+    let necks: &[usize] = a.roles.get("neck").map(|v| v.as_slice()).unwrap_or(&[]);
+    for &j in necks {
+        if !chain[j] {
+            neck[j] = true;
+        }
+    }
+    let h = height(model);
+    let p0 = sk.head[hj];
+    let (up, fwd) = (a.up.normalized(), a.forward.normalized());
+    let axis = necks.first().map(|&j| p0 - sk.head[j]).filter(|d| d.len() > 1e-9).map(|d| d.normalized()).unwrap_or(up);
+    let mut z = HeadZone { head: hj, chain, neck, over: Vec::new(), depth: Vec::new(), ahead: Vec::new() };
+    // The neck's radius: skin mostly on the neck, from the neck's axis.
+    let mut rad: Vec<f64> = (0..model.nverts())
+        .filter(|&v| z.shares(sk, &model.weights[v]).1 >= 0.5)
+        .map(|v| {
+            let d = model.rest[v] - p0;
+            (d - axis * d.dot(axis)).len()
+        })
+        .collect();
+    rad.sort_by(f64::total_cmp);
+    let r = if rad.len() >= 8 { rad[rad.len() / 2] } else { 0.03 * h };
+    // A collar or hair on the neck bone widens it; a neck is 5 to 6 cm
+    // on a 1.75 m body.
+    let r = r.clamp(0.025 * h, 0.04 * h);
+    for p in &model.rest {
+        let d = *p - p0;
+        let s = d.dot(up) / r;
+        let flat = d - up * d.dot(up);
+        let (rho, f) = (flat.len() / r, flat.dot(fwd) / r);
+        let chin = (rho - 1.6).min(s + 1.0).min(2.0 * f);
+        z.over.push(s);
+        z.depth.push(s.max(chin));
+        z.ahead.push(if rho > 1e-9 { f / rho } else { 0.0 });
+    }
+    Some(z)
+}
+
+/// How wide the band is over which [`face_to_head`] takes skin from its
+/// own weights to the head bone alone, in neck radii: at the front (the
+/// jaw must be the head's a little above the jawline) and at the back
+/// (the nape stretches when the head nods, and needs a long blend).
+const HOLD_BAND: (f64, f64) = (0.6, 2.0);
+/// The ramp starts this far outside the head zone (neck radii), so skin at
+/// the zone's edge (the underside of the chin) is already mostly the
+/// head's.
+const HOLD_MARGIN: f64 = 0.5;
+
+/// The repair for a lagging face: skin in the head zone is given to the
+/// head bone, wholly from `HOLD_BAND` neck radii into the head and by a
+/// smooth ramp from the zone's edge, so the weights still blend into the
+/// neck's below the jaw and at the back of the skull. Only skin the rig
+/// already binds to the head (a fifth of its weight or more) and mostly
+/// to head and neck together is touched: a collar or a hood on the chest
+/// stays where it is.
+pub fn face_to_head(model: &Model, w: &Weights) -> Weights {
+    let Some(z) = head_zone(model) else { return w.clone() };
+    let sk = &model.skel;
+    let mut out = w.clone();
+    let knobs: Vec<f64> =
+        std::env::var("WF_FACE_BANDS").ok().map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+    let (bands, margin) = if knobs.len() == 3 { ((knobs[0], knobs[1]), knobs[2]) } else { (HOLD_BAND, HOLD_MARGIN) };
+    for v in 0..model.nverts() {
+        // The margin is for the front (the chin); the back keeps the zone's edge.
+        let depth = z.depth[v] + margin * z.ahead[v].clamp(0.0, 1.0);
+        if model.rigid[v] || depth <= 0.0 {
+            continue;
+        }
+        let (wh, wn) = z.shares(sk, &w[v]);
+        let e = ((wh - 0.1) / 0.2).clamp(0.0, 1.0) * ((wh + wn - 0.4) / 0.2).clamp(0.0, 1.0);
+        // From the back band to the front one over the sides of the head.
+        let c = ((z.ahead[v] + 0.3) / 0.6).clamp(0.0, 1.0);
+        let band = bands.1 + (bands.0 - bands.1) * c;
+        let x = (depth / band).clamp(0.0, 1.0);
+        let t = x * x * (3.0 - 2.0 * x) * e;
+        if t <= 1e-6 || wh >= 1.0 - 1e-9 {
+            continue;
+        }
+        let target = wh + (1.0 - wh) * t;
+        let scale = (1.0 - target) / (1.0 - wh);
+        let mut vw: Vec<(u32, f64)> =
+            w[v].iter().map(|&(j, x)| if z.chain[crate::helpers::owner(sk, j as usize)] { (j, x) } else { (j, x * scale) }).collect();
+        vw.push((z.head as u32, target - wh));
+        out[v] = crate::scene::prune_vw(&vw, w[v].len().max(4), 1e-4);
+    }
+    out
 }
 
 /// Rest-pose area per vertex (a third of each triangle round it), m^2.
@@ -640,7 +795,7 @@ fn side_word(model: &Model, vs: &[u32], j: usize) -> &'static str {
 }
 
 /// Splits flagged vertices into connected areas (by mesh edges).
-fn areas(model: &Model, flagged: &[bool]) -> Vec<Vec<u32>> {
+pub fn areas(model: &Model, flagged: &[bool]) -> Vec<Vec<u32>> {
     let mut seen = vec![false; flagged.len()];
     let mut out = Vec::new();
     for s in 0..flagged.len() {
@@ -811,6 +966,22 @@ pub fn assess(
     let sk = &model.skel;
     let anat = &sk.anatomy;
     let (vbone, vgroup, foreign) = own_bones(model, ctx, w);
+    // The face: skin in the head zone ahead of the head joint that the
+    // file binds to the head (a fifth or more) and mostly to head and neck.
+    let zone = head_zone(model);
+    let face: Vec<u32> = zone
+        .as_ref()
+        .map(|z| {
+            (0..nv)
+                .filter(|&v| z.depth[v] >= 0.0 && z.ahead[v] > 0.0 && !model.rigid[v] && !model.parts[model.vpart[v] as usize].piece)
+                .filter(|&v| {
+                    let (wh, wn) = z.shares(sk, &model.weights[v]);
+                    wh >= 0.2 && wh + wn >= 0.5
+                })
+                .map(|v| v as u32)
+                .collect()
+        })
+        .unwrap_or_default();
 
     // ---- candidates: not following (mid-limb, round the limb).
     let limb_roles = ["upper_arm.L", "upper_arm.R", "forearm.L", "forearm.R", "thigh.L", "thigh.R", "shin.L", "shin.R"];
@@ -842,6 +1013,7 @@ pub fn assess(
     struct PoseOut {
         wrong: Vec<(u32, f64)>,
         lag: Vec<(u32, f64)>,
+        face: Vec<(u32, f64)>,
         stiff: Vec<(usize, f64)>,
         adrift: Vec<(usize, f64)>,
         through: Vec<(u32, u32)>,
@@ -902,7 +1074,17 @@ pub fn assess(
                     ga != gb && !(matches!(ga, Group::Torso | Group::Head) && matches!(gb, Group::Torso | Group::Head))
                 })
                 .collect();
-            PoseOut { wrong, lag, stiff, adrift, through }
+            // The face against the head bone's own motion.
+            let face = zone
+                .as_ref()
+                .map(|z| {
+                    face.iter()
+                        .map(|&v| (v, (m[z.head].transform_point(model.rest[v as usize]) - posed[v as usize]).len() * k))
+                        .filter(|x| x.1 > th.face_lag_m)
+                        .collect()
+                })
+                .unwrap_or_default();
+            PoseOut { wrong, lag, face, stiff, adrift, through }
         })
         .collect();
 
@@ -993,6 +1175,29 @@ pub fn assess(
             let part = format!("{lab}, {}", side_word(model, &area, b));
             let detail = format!("does not follow the {lab}: held back by the {by_whom}, up to {:.0} cm off", amt * 100.0);
             push(&mut findings, "not_following", "D_NOT_FOLLOWING", "fail", part, area, worst, detail);
+        }
+    }
+    // The face lagging behind the head.
+    if let Some(z) = &zone {
+        let fl = worst_of(&|po| &po.face);
+        let flag: Vec<bool> = fl.iter().map(|x| x.0 > 0.0).collect();
+        for area in areas(model, &flag) {
+            let (amt, worst) = area.iter().map(|&v| fl[v as usize]).fold((0.0, 0), |a, b| if b.0 > a.0 { b } else { a });
+            let mut pull: BTreeMap<usize, f64> = BTreeMap::new();
+            for &v in &area {
+                for &(j, x) in &w[v as usize] {
+                    let o = crate::helpers::owner(sk, j as usize);
+                    if !z.chain[o] {
+                        *pull.entry(o).or_default() += x;
+                    }
+                }
+            }
+            let by_whom = pull.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|(j, _)| bone_label(model, *j)).unwrap_or_default();
+            let low = area.iter().filter(|&&v| z.over[v as usize] < 1.0).count() * 2 >= area.len();
+            let part = if low { "chin and jaw" } else { "face" };
+            let detail =
+                format!("lags behind the head: held back by the {by_whom}, up to {:.1} cm from where the head bone puts it", amt * 100.0);
+            push(&mut findings, "face_lags", "D_FACE_LAG", "fail", part.into(), area, worst, detail);
         }
     }
     // Stiff parts.
@@ -1144,6 +1349,19 @@ pub fn assess(
     let tears_area: f64 = (0..nv).filter(|&v| torn[v]).map(|v| varea[v]).sum();
     let tears_verts = torn.iter().filter(|&&t| t).count();
     findings.sort_by(|a, b| (a.severity != "fail").cmp(&(b.severity != "fail")).then_with(|| b.area_cm2.total_cmp(&a.area_cm2)));
+    let mut skin: Vec<crate::shape::PoseShape> =
+        crate::shape::by_pose(model, ctx, w).into_iter().filter(|r| r.weight() + r.crushed_cm2 > 0.0).collect();
+    if motion && skin.len() > 12 {
+        let mut cut: Vec<f64> = skin.iter().map(|r| r.weight()).collect();
+        cut.sort_by(|a, b| b.total_cmp(a));
+        let line = cut[11];
+        let mut left = 12;
+        skin.retain(|r| {
+            let keep = r.weight() >= line && left > 0;
+            left -= keep as usize;
+            keep
+        });
+    }
     Section {
         name: name.into(),
         frames: ctx.poses.len(),
@@ -1153,7 +1371,39 @@ pub fn assess(
         tears_verts_pct: (tears_verts as f64 / nv.max(1) as f64 * 1e4).round() / 100.0 + 0.0,
         through_cm2: ((0..nv).filter(|&v| through[v]).map(|v| varea[v]).sum::<f64>() * k * k * 1e4).round() + 0.0,
         findings,
+        skin,
     }
+}
+
+/// What is bad, in a line a person can act on: the body part, what it
+/// does and the pose it does it in, largest area first.
+pub fn verdict(sections: &[Section]) -> String {
+    let mut bad: Vec<&Finding> = Vec::new();
+    for f in sections.iter().flat_map(|s| &s.findings).filter(|f| f.severity == "fail" && f.kind != "limb_through") {
+        if !bad.iter().any(|g| g.kind == f.kind && g.part == f.part) {
+            bad.push(f);
+        }
+    }
+    if bad.is_empty() {
+        return "nothing bad found in the poses tested".into();
+    }
+    bad.sort_by(|a, b| b.area_cm2.total_cmp(&a.area_cm2));
+    let say = |f: &Finding| {
+        // Weight-only findings are the same in every pose.
+        match f.kind.as_str() {
+            "bleed" => {
+                let bone = f.detail.split("weighted to ").nth(1).and_then(|s| s.split(' ').next()).unwrap_or("a far bone");
+                format!("{} follows {bone}, a bone far from it (in every pose, {:.0} cm\u{b2})", f.part, f.area_cm2)
+            }
+            "noise" | "unweighted" => format!("{} {} ({:.0} cm\u{b2})", f.part, f.detail, f.area_cm2),
+            _ => format!("{} {} (in {}, {:.0} cm\u{b2})", f.part, f.detail.trim_start_matches("the limb "), f.worst, f.area_cm2),
+        }
+    };
+    let mut s = format!("bad: {}", bad.iter().take(4).map(|f| say(f)).collect::<Vec<_>>().join("; "));
+    if bad.len() > 4 {
+        s += &format!("; and {} smaller", bad.len() - 4);
+    }
+    s
 }
 
 /// The text a person reads first.
@@ -1177,6 +1427,14 @@ pub fn text(sections: &[Section]) -> String {
                 f.worst
             );
         }
+        let mut skin: Vec<&crate::shape::PoseShape> = sec.skin.iter().collect();
+        skin.sort_by(|a, b| b.weight().total_cmp(&a.weight()));
+        for r in skin.iter().filter(|r| r.weight() > 0.0).take(4) {
+            s += &format!(
+                "  skin in {}: {:.0} cm\u{b2} stretched past 2x ({:.0} torn), mostly {}; {:.0} cm\u{b2} crushed flat\n",
+                r.pose, r.stretched_cm2, r.torn_cm2, r.part, r.crushed_cm2
+            );
+        }
     }
     s
 }
@@ -1184,11 +1442,21 @@ pub fn text(sections: &[Section]) -> String {
 /// Vertices inside failing findings (limbs inside other parts aside) of
 /// one pose group under weights `w`.
 pub fn torn(model: &Model, ctx: &Ctx, w: &Weights, motion: bool) -> Vec<bool> {
+    torn_but(model, ctx, w, motion, &[])
+}
+
+/// The headline's section of one pose group under weights `w`.
+pub fn section(model: &Model, ctx: &Ctx, w: &Weights, motion: bool) -> Section {
     let ev = crate::metrics::evaluate_with(model, ctx, w, false);
     let rep = crate::report::build("guard", model, ctx, &ev);
-    let sec = assess(model, ctx, &ev, &rep, w, motion, "", Vec::new(), String::new());
+    assess(model, ctx, &ev, &rep, w, motion, "", Vec::new(), String::new())
+}
+
+/// [`torn`] without the findings of the kinds in `skip`.
+pub fn torn_but(model: &Model, ctx: &Ctx, w: &Weights, motion: bool, skip: &[&str]) -> Vec<bool> {
+    let sec = section(model, ctx, w, motion);
     let mut t = vec![false; model.nverts()];
-    for f in sec.findings.iter().filter(|f| f.severity == "fail" && f.kind != "limb_through") {
+    for f in sec.findings.iter().filter(|f| f.severity == "fail" && f.kind != "limb_through" && !skip.contains(&f.kind.as_str())) {
         for &v in &f.vertices {
             t[v as usize] = true;
         }

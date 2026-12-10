@@ -78,6 +78,13 @@ pub struct FixOpts<'a> {
     /// keep the input's weights.
     pub headline_guard: bool,
     pub motion: Option<&'a Ctx>,
+    /// Give a face that lags behind the head to the head bone
+    /// (`owner::face_to_head`), where the check finds one.
+    pub hold_face: bool,
+    /// Judge the result by the posed surface too (`shape::guard`): a patch
+    /// of changed weights that leaves some pose with more stretched or
+    /// torn skin than the input keeps the input's weights.
+    pub shape_guard: bool,
 }
 
 impl Default for FixOpts<'_> {
@@ -89,6 +96,8 @@ impl Default for FixOpts<'_> {
             all_regions: false,
             headline_guard: true,
             motion: None,
+            hold_face: true,
+            shape_guard: true,
         }
     }
 }
@@ -143,10 +152,51 @@ pub struct FixReport {
     /// never returns more than the input on any group.
     pub tears_before: BTreeMap<String, f64>,
     pub tears_after: BTreeMap<String, f64>,
+    /// The posed skin itself (`shape.rs`) in every range-of-motion pose the
+    /// fix changed, before and after. The fix never leaves a pose with
+    /// more stretched or torn skin than the input (past the slack of
+    /// `shape::slack`); crushed area is told, not judged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skin: Vec<SkinChange>,
+    /// In words: what got better, where a change was put back because it
+    /// made some pose worse, and what is still bad.
+    pub improved_parts: Vec<String>,
+    pub left_alone: Vec<String>,
+    pub not_fixed: Vec<String>,
+    /// Changes kept though a pose shows more stretched skin with them:
+    /// each takes more than twice that much skin out of the tears.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub traded: Vec<String>,
+    /// Every change the fix tried made things worse and was put back: the
+    /// output is the input.
+    pub only_worse: bool,
     /// Small loose parts (a ring on a belt, a lace's bow) that came away
     /// from what they sit on in the input and no longer do.
     #[serde(skip_serializing_if = "is_zero")]
     pub loose_parts_homed: usize,
+}
+
+#[derive(Serialize)]
+pub struct SkinChange {
+    pub pose: String,
+    pub before: crate::shape::PoseShape,
+    pub after: crate::shape::PoseShape,
+}
+
+/// A finding's kind as the end of "no longer ...".
+fn kind_words(kind: &str) -> &str {
+    match kind {
+        "wrong_bone" => "moves with the wrong bone",
+        "not_following" => "is held back off its limb",
+        "face_lags" => "lags behind the head",
+        "stiff_bends" => "bends",
+        "adrift" => "comes away",
+        "stretch" => "stretches past the limit",
+        "volume" => "collapses",
+        "bleed" => "follows a far bone",
+        "noise" => "has speckled weights",
+        k => k,
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -180,6 +230,8 @@ pub fn fix(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         all_regions: o.all_regions,
         headline_guard: o.headline_guard,
         motion: o.motion,
+        hold_face: o.hold_face,
+        shape_guard: o.shape_guard,
     };
     let mut without = fix_once(file, model, ctx, &plain);
     let key = |r: &FixResult| (r.report_after.pass, r.report_after.score);
@@ -215,9 +267,11 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
     // failing finding on the old score but a flap torn in the run got no
     // change at all).
     let torn0: Vec<bool> = if o.headline_guard {
-        let mut t = crate::owner::torn(model, ctx, &model.weights, false);
+        // A lagging face does not open the head to the region candidates:
+        // it has its own repair below (`face_to_head`).
+        let mut t = crate::owner::torn_but(model, ctx, &model.weights, false, &["face_lags"]);
         if let Some(m) = o.motion {
-            for (a, b) in t.iter_mut().zip(crate::owner::torn(model, m, &model.weights, true)) {
+            for (a, b) in t.iter_mut().zip(crate::owner::torn_but(model, m, &model.weights, true, &["face_lags"])) {
                 *a |= b;
             }
         }
@@ -1073,8 +1127,54 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
             eprintln!("loose parts home: {} of {}", done.iter().filter(|&&d| d).count(), parts.len());
         }
     }
+    // A face that lags behind the head is given to the head bone, when
+    // that leaves less of it lagging and breaks nothing the score sees.
+    // The guards below judge it like any other change.
+    if o.headline_guard && o.hold_face {
+        let face_cm2 = |wt: &Weights| -> f64 {
+            groups
+                .iter()
+                .map(|&(c, m)| {
+                    crate::owner::section(model, c, wt, m)
+                        .findings
+                        .iter()
+                        .filter(|f| f.kind == "face_lags")
+                        .map(|f| f.area_cm2)
+                        .sum::<f64>()
+                })
+                .sum()
+        };
+        let lag = face_cm2(&w);
+        if lag > 0.0 {
+            let wf = crate::owner::face_to_head(model, &w);
+            let lag2 = if wf != w { face_cm2(&wf) } else { lag };
+            let debug = std::env::var_os("WF_DEBUG").is_some();
+            if lag2 + 1e-9 < lag {
+                let ev2 = evaluate(model, ctx, &wf);
+                let rep2 = build(file, model, ctx, &ev2);
+                if !new_fails(&rep2) && (!rep1.pass || rep2.pass) {
+                    if debug {
+                        eprintln!("face to head: lagging face {lag:.0} -> {lag2:.0} cm2");
+                    }
+                    w = wf;
+                    ev = ev2;
+                    rep1 = rep2;
+                } else if debug {
+                    eprintln!(
+                        "face to head: refused ({lag:.0} -> {lag2:.0} cm2): a region would gain a failing finding or the rig stop passing"
+                    );
+                }
+            } else if debug {
+                eprintln!("face to head: no less lagging ({lag:.0} -> {lag2:.0} cm2)");
+            }
+        }
+    }
+    let mut tear_back: Vec<String> = Vec::new();
+    let mut put_back: Vec<crate::shape::PutBack> = Vec::new();
+    let mut traded: Vec<crate::shape::PutBack> = Vec::new();
     if o.headline_guard && w != model.weights {
         let (wg, back) = crate::owner::guard(model, &groups, &model.weights, &w);
+        tear_back = back.clone();
         if wg != w {
             if std::env::var_os("WF_DEBUG").is_some() {
                 eprintln!("headline guard: input weights back on {}", back.join(", "));
@@ -1088,6 +1188,43 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
             ev = evaluate(model, ctx, &w);
             rep1 = build(file, model, ctx, &ev);
         }
+    }
+    // Judged by the posed surface (`shape::guard`): a patch of changed
+    // weights that leaves some pose with more stretched or torn skin
+    // than the input gets the input's weights back (2026-12-09: the
+    // tears fell on five characters while a web grew under a raised arm
+    // and a thigh came through its tunic).
+    if o.headline_guard && o.shape_guard && w != model.weights {
+        let crate::shape::Guarded { weights: ws, back, traded: kept } = crate::shape::guard(model, &groups, &model.weights, &w);
+        traded = kept;
+        if ws != w {
+            if std::env::var_os("WF_DEBUG").is_some() {
+                for b in &back {
+                    eprintln!("shape guard: input weights back on {} ({} verts): {}", b.part, b.verts, b.why);
+                }
+                for b in &traded {
+                    eprintln!("shape guard: trade kept on {} ({} verts): {}", b.part, b.verts, b.why);
+                }
+            }
+            // A region that lost most of its change no longer names a candidate.
+            let count = |x: &Weights| -> Vec<usize> {
+                let mut c = vec![0usize; nr];
+                for v in (0..model.nverts()).filter(|&v| x[v] != model.weights[v]) {
+                    c[ctx.vregion[v] as usize] += 1;
+                }
+                c
+            };
+            let (c0, c1) = (count(&w), count(&ws));
+            for (r, ch) in choice.iter_mut().enumerate().take(nr) {
+                if c1[r] * 2 < c0[r] || c1[r] == 0 {
+                    *ch = 0;
+                }
+            }
+            w = ws;
+            ev = evaluate(model, ctx, &w);
+            rep1 = build(file, model, ctx, &ev);
+        }
+        put_back = back;
     }
     // The score's gate, when the headline does not judge: with the guard
     // on, nothing is kept that tears more skin than the input, and the
@@ -1114,9 +1251,65 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
             rep1 = build(file, model, ctx, &ev);
             choice = vec![0; nr];
             tout = tin_pct.clone();
+            tear_back = vec!["everything else (what was left tore more skin than the input)".into()];
+            traded.clear();
+        }
+        // Crumbs: when changes were put back and what is left tears no
+        // less than the input, the input comes back whole.
+        if w != model.weights
+            && (!put_back.is_empty() || !tear_back.is_empty())
+            && tout.iter().sum::<f64>() + 1e-9 >= tin_pct.iter().sum::<f64>()
+        {
+            w = model.weights.clone();
+            ev = evaluate(model, ctx, &w);
+            rep1 = build(file, model, ctx, &ev);
+            choice = vec![0; nr];
+            tout = tin_pct.clone();
+            traded.clear();
         }
         tears = (tin_pct, tout);
     }
+    // In words: what got better, what was put back, what is still bad.
+    let (mut improved_parts, mut left_alone, mut not_fixed): (Vec<String>, Vec<String>, Vec<String>) = Default::default();
+    let mut skin = Vec::new();
+    if o.headline_guard {
+        let add = |list: &mut Vec<String>, line: String| {
+            if !list.contains(&line) {
+                list.push(line);
+            }
+        };
+        for &(c, m) in &groups {
+            let sb = crate::owner::section(model, c, &model.weights, m);
+            let sa = if w == model.weights { sb.clone() } else { crate::owner::section(model, c, &w, m) };
+            let bad = |f: &&crate::owner::Finding| f.severity == "fail" && f.kind != "limb_through";
+            for f in sb.findings.iter().filter(bad) {
+                let after: f64 = sa.findings.iter().filter(bad).filter(|g| g.kind == f.kind && g.part == f.part).map(|g| g.area_cm2).sum();
+                if after == 0.0 {
+                    add(&mut improved_parts, format!("{}: no longer {} ({:.0} cm\u{b2} did)", f.part, kind_words(&f.kind), f.area_cm2));
+                } else if after < 0.8 * f.area_cm2 {
+                    add(&mut improved_parts, format!("{}: {} on {:.0} -> {:.0} cm\u{b2}", f.part, kind_words(&f.kind), f.area_cm2, after));
+                }
+            }
+            for f in sa.findings.iter().filter(bad) {
+                add(&mut not_fixed, format!("{}: {} (in {})", f.part, f.detail, f.worst));
+            }
+        }
+        for b in &put_back {
+            add(&mut left_alone, format!("{}: a change there cost more than it mended ({})", b.part, b.why));
+        }
+        for b in &tear_back {
+            add(&mut left_alone, format!("{b}: a change there tore more skin"));
+        }
+        let before = crate::shape::by_pose(model, ctx, &model.weights);
+        let after = if w == model.weights { before.clone() } else { crate::shape::by_pose(model, ctx, &w) };
+        skin = before
+            .into_iter()
+            .zip(after)
+            .filter(|(b, a)| b != a)
+            .map(|(b, a)| SkinChange { pose: b.pose.clone(), before: b, after: a })
+            .collect();
+    }
+    let only_worse = w == model.weights && !left_alone.is_empty();
     let names: Vec<String> = groups.iter().map(|&(_, m)| if m { "game clips".to_string() } else { "poses".to_string() }).collect();
     let torn_cm2 = o.headline_guard.then(|| {
         let k = crate::owner::BODY_M / crate::owner::height(model);
@@ -1165,6 +1358,12 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         findings_after: rep1.findings.clone(),
         tears_before: names.iter().cloned().zip(tears.0.iter().map(|x| (x * 100.0).round() / 100.0 + 0.0)).collect(),
         tears_after: names.iter().cloned().zip(tears.1.iter().map(|x| (x * 100.0).round() / 100.0 + 0.0)).collect(),
+        skin,
+        improved_parts,
+        left_alone,
+        not_fixed,
+        traded: traded.iter().map(|b| format!("{} ({})", b.part, b.why)).collect(),
+        only_worse,
         loose_parts_homed: if adrift0.is_empty() {
             0
         } else {

@@ -41,7 +41,7 @@ Pure Rust, permissive deps only (serde, serde_json, ron, png, rayon).
     weights fix     hero.glb --out fixed.glb --sheet ab.png
                     [--method auto|smooth,geodesic,transfer,optimize]
                     [--source base.glb] [--candidate other.glb] [--skintokens]
-                    [--all-regions] [--motion game_hero.glb] [--gait]
+                    [--all-regions] [--motion game_hero.glb] [--gait] [--no-face-hold] [--no-shape-guard]
     weights compare a.glb b.glb --out ab.png        # same poses side by side
     weights compare a.glb b.glb --out ab.png --zoom --label-a THEIRS --label-b OURS --clips clips/
                                                     # which rig is better, by pass then tears (the
@@ -72,7 +72,9 @@ of another limb, or the torso with a forearm, hand, shin or foot),
 `not_following` (mid-limb skin held back by a bone off the limb),
 `stiff_bends` (a belt, buckle, pouch or plate bending), `adrift` (a small
 loose part, such as a lace's bow, coming away from what it sits on),
-`limb_through`
+`face_lags` (skin of the face more than 2.5 cm from where the head bone
+alone puts it when the head turns or nods: the neck holds part of the
+chin or jaw), `limb_through`
 (a limb inside another part: reported beside the tears, as the clips
 cause it as often as the weights), `stretch` (past 3.5x), `volume`,
 `bleed`, `noise` (only speckle that shows in a pose). Amounts are normalized
@@ -80,7 +82,31 @@ to a 1.75 m body scale. The clips are the file's own embedded animation
 clips (if present), or `--motion character.glb`'s clips put on the rig by
 bone role (measuring only; nothing is written). The 0-100 score
 follows as the older measure; JSON keeps `score`, `pass` and the findings
-below, and adds `headline` and `anatomy`.
+below, and adds `headline`, `verdict` and `anatomy`.
+
+Tears are mostly rules about which bone a piece of skin follows, and a
+repair can satisfy them and leave the surface worse. So each group also
+reports the **posed skin itself**, pose by pose (`skin in <pose>` lines
+for the four worst; JSON `headline[].skin`): the area of faces stretched
+past 2x and torn past 3.5x, and for information the area crushed under a
+quarter of its size (mostly hidden inside a bend: close-up renders of
+two repairs that raised it showed no difference). The last line of the text (`In short:`, JSON `verdict`) says what is bad in
+plain words: the body part, what it does, the pose and the area.
+
+**fix** is held to both: it never returns more tears than the input, and
+a patch of changed weights that leaves any pose with more stretched or
+torn skin than the input (past 10% or 2 cm² of torn skin, 15% or 5 cm²
+of stretched skin) gets the input's weights back. Where the check finds
+`face_lags` it gives the skin of the head to the head bone, blending into
+the neck below the jaw (`--no-face-hold` turns that off;
+`--no-shape-guard` turns the surface guard off, to see what it refused).
+The first word of its closing line is `FIXED` only when nothing bad is
+left by either measure, `IMPROVED` when less skin is torn than in the
+input, else `UNCHANGED`. Its closing
+lines say what improved, what was left alone (with the pose a change made
+worse) and what could not be fixed. When every change tried made things
+worse, the output is the input unchanged, the first line says `UNCHANGED`
+and the exit code is 1.
 
 **blind** proves a claim by eye: for every failing headline finding
 of either rig, both rigs at the same worst frame from the game camera

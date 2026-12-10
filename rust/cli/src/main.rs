@@ -20,7 +20,8 @@ USAGE:
   weights fix     <in.glb> --out <fixed.glb> [--method auto|smooth|geodesic|transfer|optimize]
                   [--source base.glb] [--candidate other.glb]... [--skintokens]
                   [--all-regions] [--sheet before_after.png] [--motion hero.glb]
-                  [--motion-clips ...] [--gait] [--no-headline-guard]
+                  [--motion-clips ...] [--gait] [--no-headline-guard] [--no-shape-guard]
+                  [--no-face-hold]
   weights show    <in.glb> --out <dir> [--motion hero.glb] [--motion-clips ...] [--kind K,...]
                   [--top N]   (a close-up sheet per headline finding)
   weights before-after <before.glb> <after.glb> --out <dir> --motion hero.glb [--top N]
@@ -50,12 +51,22 @@ CHECK:
   the surface inside failing findings) and each finding as an area, named
   by part and side: cloth moving with a bone it doesn't belong to
   (wrong_bone), a limb's surface not following the limb (not_following),
+  the face lagging behind the head when it turns or nods because the neck
+  holds part of it (face_lags: skin of the face over 2.5 cm from where the
+  head bone alone puts it),
   a stiff part (belt, buckle, pouch, plate) bending (stiff_bends), a small
   loose part (a lace's bow) coming away from what it sits on (adrift), a
   limb passing through another (limb_through; a warning in the poses, whose
   full bends poke), stretch past 3.5x, collapse, bleed, visible speckle.
+  Under each group, `skin in <pose>` lines give the posed surface itself
+  for the four worst poses: area stretched past 2x and torn past 3.5x,
+  and for information the area crushed flat (under a quarter of its
+  size; mostly hidden inside a bend, so `fix` is not judged by it). JSON:
+  `skin`, every pose. These move when the picture moves, whatever bone
+  the skin follows.
   Amounts are for a body 1.75 m tall. The 0-100 score follows as the older
-  measure.
+  measure. The last line (`In short:`; JSON `verdict`) says what is bad
+  in plain words: the body part, what it does, and the pose.
   Bone roles come from the skeleton's structure, not bone names.
   --motion <glb>   play this rig's clips on the checked rig,
                    put on by bone role (nothing is written); default: the
@@ -163,6 +174,20 @@ FIX:
   than the input (check's headline, on the poses and on --motion's clips)
   keep the input's weights; if the whole still tears more, the input comes
   back. --no-headline-guard turns it off (the score alone decides)
+  Shape guard (with the headline guard): the posed skin itself is
+  measured pose by pose (area stretched past 2x, torn past 3.5x); a patch
+  of changed weights that leaves any pose worse than the input (past 10%
+  or 2 cm2 of torn skin, 15% or 5 cm2 of stretched skin) gets the input's
+  weights back. --no-shape-guard turns it off, to see what it refused
+  Face hold (default on): where the check finds the face lagging behind
+  the head (face_lags), the skin of the head is given to the head bone,
+  blending into the neck below the jaw. --no-face-hold turns it off
+  The closing lines say what improved, what was left alone (a change put
+  back, with the pose it made worse) and what could not be fixed. When
+  every change tried made things worse the output is the input, the
+  first line says UNCHANGED and the exit code is 1. The first word is
+  FIXED only when nothing bad is left by either measure, IMPROVED when
+  less skin is torn than in the input, else UNCHANGED
   --sheet       write an A/B compare sheet (input vs fixed)
 
 COMMON OPTIONS:
@@ -206,6 +231,8 @@ fn flags_of(cmd: &str) -> Option<Vec<&'static str>> {
             "--motion-clips",
             "--gait",
             "--no-headline-guard",
+            "--no-face-hold",
+            "--no-shape-guard",
         ],
         "dump" | "fixture" => return Some(vec!["--out"]),
         _ => return None,
