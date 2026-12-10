@@ -24,7 +24,7 @@ fn fails(r: &Report) -> usize {
     r.findings.iter().filter(|f| f.severity == "fail").count()
 }
 
-fn side<'a>(m: &'a Model, c: &'a Ctx, e: &'a Eval, r: &'a Report, k: &'a [u8]) -> Side<'a> {
+fn side<'a>(m: &'a Model, c: &'a Ctx, e: &'a Eval, r: &'a Report, k: &'a [u16]) -> Side<'a> {
     Side {
         model: m,
         ctx: c,

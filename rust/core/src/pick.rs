@@ -20,7 +20,7 @@
 //! worse plan (tests: `better_candidate_never_scores_worse`).
 
 /// Flag bits counted per region (index into the counts arrays).
-pub const NFLAG: usize = 8;
+pub const NFLAG: usize = 9;
 
 #[derive(Clone, Debug)]
 pub struct Move {
@@ -622,9 +622,8 @@ mod tests {
         let anchors = if anchors.is_empty() { vec![0] } else { anchors };
         let cap: Vec<f64> = orig.iter().map(|e| e * 1.1 + 0.01).collect();
         let counts: Vec<[i64; NFLAG]> =
-            (0..nr).map(|r| if anchors.contains(&r) { [5, 0, 0, 0, 0, 0, 0, 0] } else { [1, 0, 0, 0, 0, 0, 0, 0] }).collect();
-        let fail_at: Vec<[i64; NFLAG]> =
-            (0..nr).map(|_| [3, i64::MAX, i64::MAX, i64::MAX, i64::MAX, i64::MAX, i64::MAX, i64::MAX]).collect();
+            (0..nr).map(|r| std::array::from_fn(|i| if i == 0 { if anchors.contains(&r) { 5 } else { 1 } } else { 0 })).collect();
+        let fail_at: Vec<[i64; NFLAG]> = (0..nr).map(|_| std::array::from_fn(|i| if i == 0 { 3 } else { i64::MAX })).collect();
         let limit: Vec<[i64; NFLAG]> = (0..nr).map(|r| if anchors.contains(&r) { [i64::MAX; NFLAG] } else { [2; NFLAG] }).collect();
         let mut moves = Vec::new();
         for c in 1..=ncand {

@@ -2,7 +2,7 @@
 //! a short text summary for people.
 
 use crate::metrics::{
-    Ctx, Eval, F_BLEED, F_FOLLOW, F_INTERSECT, F_NOISE, F_PIECE, F_STRETCH, F_THIN, F_UNWEIGHTED, FLAG_NAMES, Thresholds,
+    Ctx, Eval, F_BLEED, F_FOLLOW, F_INTERSECT, F_NOISE, F_PIECE, F_SPIKE, F_STRETCH, F_THIN, F_UNWEIGHTED, FLAG_NAMES, Thresholds,
 };
 use crate::scene::Model;
 use serde::Serialize;
@@ -75,7 +75,7 @@ pub fn energy_to_score(e: f64) -> f64 {
     (1000.0 / (1.0 + 10.0 * e)).round() / 10.0
 }
 
-fn code_for(flag: u8) -> (&'static str, &'static str) {
+fn code_for(flag: u16) -> (&'static str, &'static str) {
     match flag {
         F_STRETCH => ("D_STRETCH", "fail"),
         F_THIN => ("D_VOLUME", "fail"),
@@ -84,6 +84,7 @@ fn code_for(flag: u8) -> (&'static str, &'static str) {
         F_INTERSECT => ("D_INTERSECT", "warn"),
         F_UNWEIGHTED => ("D_UNWEIGHTED", "fail"),
         F_FOLLOW => ("D_PIECE_FOLLOW", "fail"),
+        F_SPIKE => ("D_SPIKE", "fail"),
         _ => ("D_PIECE_BONES", "fail"),
     }
 }
@@ -107,14 +108,14 @@ pub fn build(file: &str, model: &Model, ctx: &Ctx, ev: &Eval) -> Report {
     let nr = ctx.regions.len();
     let mut verts = vec![0usize; nr];
     let mut bad = vec![0usize; nr];
-    let mut flagc: Vec<BTreeMap<u8, usize>> = vec![BTreeMap::new(); nr];
+    let mut flagc: Vec<BTreeMap<u16, usize>> = vec![BTreeMap::new(); nr];
     let mut pose_votes: Vec<BTreeMap<u32, usize>> = vec![BTreeMap::new(); nr];
     // (region, flag) -> pose -> count of verts with that flag in that pose.
-    let mut flag_votes: BTreeMap<(usize, u8), BTreeMap<u32, usize>> = BTreeMap::new();
+    let mut flag_votes: BTreeMap<(usize, u16), BTreeMap<u32, usize>> = BTreeMap::new();
     for (p, list) in ev.bad_in_pose.iter().enumerate() {
         for &(v, f) in list {
             let r = ctx.vregion[v as usize] as usize;
-            for bit in [F_STRETCH, F_THIN, F_INTERSECT, F_FOLLOW] {
+            for bit in [F_STRETCH, F_THIN, F_INTERSECT, F_FOLLOW, F_SPIKE] {
                 if f & bit != 0 {
                     *flag_votes.entry((r, bit)).or_default().entry(p as u32).or_default() += 1;
                 }
@@ -133,7 +134,7 @@ pub fn build(file: &str, model: &Model, ctx: &Ctx, ev: &Eval) -> Report {
                     *flagc[r].entry(bit).or_default() += 1;
                 }
             }
-            if f & (F_STRETCH | F_THIN | F_INTERSECT | F_FOLLOW) != 0 {
+            if f & (F_STRETCH | F_THIN | F_INTERSECT | F_FOLLOW | F_SPIKE) != 0 {
                 *pose_votes[r].entry(ev.worst_pose[v]).or_default() += 1;
             }
         }
@@ -154,7 +155,7 @@ pub fn build(file: &str, model: &Model, ctx: &Ctx, ev: &Eval) -> Report {
     for r in 0..nr {
         let reg = &ctx.regions[r];
         for (&bit, &n) in &flagc[r] {
-            let min = if bit == F_UNWEIGHTED || bit == F_PIECE { 1 } else { th.region_min_bad };
+            let min = if bit == F_UNWEIGHTED || bit == F_PIECE || bit == F_SPIKE { 1 } else { th.region_min_bad };
             if n < min {
                 continue;
             }
@@ -177,7 +178,7 @@ pub fn build(file: &str, model: &Model, ctx: &Ctx, ev: &Eval) -> Report {
                         100.0 * ex / model.scale
                     )
                 }
-                F_STRETCH | F_THIN | F_INTERSECT | F_FOLLOW => {
+                F_STRETCH | F_THIN | F_INTERSECT | F_FOLLOW | F_SPIKE => {
                     let p = flag_votes
                         .get(&(r, bit))
                         .and_then(|m| m.iter().max_by_key(|(p, c)| (**c, u32::MAX - **p)))
@@ -195,6 +196,7 @@ pub fn build(file: &str, model: &Model, ctx: &Ctx, ev: &Eval) -> Report {
                             th.thin * 100.0,
                             th.thin_extent
                         ),
+                        F_SPIKE => format!("vertex spikes out from its neighbours, worst in {p}"),
                         _ => format!("passes through another body part, worst in {p}"),
                     }
                 }
@@ -336,8 +338,8 @@ pub fn text(r: &Report) -> String {
 /// Per-vertex flags that belong to a reported finding (fail or warn), so a
 /// sheet paints exactly what the report says and nothing below the
 /// region threshold.
-pub fn finding_mask(ctx: &Ctx, ev: &Eval, rep: &Report) -> Vec<u8> {
-    let bit_of = |code: &str| -> u8 {
+pub fn finding_mask(ctx: &Ctx, ev: &Eval, rep: &Report) -> Vec<u16> {
+    let bit_of = |code: &str| -> u16 {
         match code {
             "D_STRETCH" => F_STRETCH,
             "D_VOLUME" => F_THIN,
@@ -347,10 +349,11 @@ pub fn finding_mask(ctx: &Ctx, ev: &Eval, rep: &Report) -> Vec<u8> {
             "D_UNWEIGHTED" => F_UNWEIGHTED,
             "D_PIECE_BONES" => F_PIECE,
             "D_PIECE_FOLLOW" => F_FOLLOW,
+            "D_SPIKE" => F_SPIKE,
             _ => 0,
         }
     };
-    let mut allowed: BTreeMap<&str, u8> = BTreeMap::new();
+    let mut allowed: BTreeMap<&str, u16> = BTreeMap::new();
     for f in &rep.findings {
         *allowed.entry(f.region.as_str()).or_default() |= bit_of(&f.code);
     }

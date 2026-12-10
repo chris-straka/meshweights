@@ -5,8 +5,7 @@ use rayon::prelude::*;
 
 // ------------------------------------------------------------------ helpers
 
-/// Weight Laplacian smoothing restricted to `mask`ed vertices.
-pub fn smooth(model: &Model, w: &Weights, mask: &[bool], iters: usize, lambda: f64) -> Weights {
+fn smooth_with(model: &Model, w: &Weights, mask: &[bool], iters: usize, lambda: f64, inv_edge: bool) -> Weights {
     let mut cur = w.clone();
     for _ in 0..iters {
         cur = (0..model.nverts())
@@ -15,16 +14,32 @@ pub fn smooth(model: &Model, w: &Weights, mask: &[bool], iters: usize, lambda: f
                 if !mask[v] || model.adj[v].is_empty() {
                     return cur[v].clone();
                 }
-                let k = model.adj[v].len() as f64;
                 let mut acc: VW = cur[v].iter().map(|&(j, x)| (j, x * (1.0 - lambda))).collect();
+                let mut sum_w = 0.0;
                 for &u in &model.adj[v] {
-                    acc.extend(cur[u as usize].iter().map(|&(j, x)| (j, x * lambda / k)));
+                    let wt = if inv_edge { 1.0 / (model.rest[u as usize] - model.rest[v]).len().max(1e-4) } else { 1.0 };
+                    sum_w += wt;
+                }
+                for &u in &model.adj[v] {
+                    let wt = if inv_edge { 1.0 / (model.rest[u as usize] - model.rest[v]).len().max(1e-4) } else { 1.0 };
+                    let s = lambda * wt / sum_w.max(1e-12);
+                    acc.extend(cur[u as usize].iter().map(|&(j, x)| (j, x * s)));
                 }
                 normalize_vw(acc)
             })
             .collect();
     }
     cur
+}
+
+/// Weight Laplacian smoothing restricted to `mask`ed vertices.
+pub fn smooth(model: &Model, w: &Weights, mask: &[bool], iters: usize, lambda: f64) -> Weights {
+    smooth_with(model, w, mask, iters, lambda, false)
+}
+
+/// Inverse-edge-length weighted Laplacian smoothing restricted to `mask`ed vertices.
+pub fn smooth_inv(model: &Model, w: &Weights, mask: &[bool], iters: usize, lambda: f64) -> Weights {
+    smooth_with(model, w, mask, iters, lambda, true)
 }
 
 /// Repair band widths, in feature sizes (`Ctx::feature`, the median limb

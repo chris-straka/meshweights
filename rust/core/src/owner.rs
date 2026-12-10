@@ -1107,7 +1107,7 @@ pub fn assess(
     let push =
         |findings: &mut Vec<Finding>, kind: &str, code: &str, sev: &str, part: String, vs: Vec<u32>, worst: usize, detail: String| {
             let a = cm2(&vs);
-            if vs.len() < th.min_verts || a < th.min_area_cm2 {
+            if vs.is_empty() || (code != "D_SPIKE" && (vs.len() < th.min_verts || a < th.min_area_cm2)) {
                 return;
             }
             findings.push(Finding {
@@ -1313,6 +1313,7 @@ pub fn assess(
             "D_NOISE" => ("noise", crate::metrics::F_NOISE),
             "D_UNWEIGHTED" => ("unweighted", crate::metrics::F_UNWEIGHTED),
             "D_PIECE_FOLLOW" => ("piece_follow", crate::metrics::F_FOLLOW),
+            "D_SPIKE" => ("spike", crate::metrics::F_SPIKE),
             _ => continue,
         };
         // Weight-only findings belong to the poses' section, where every
@@ -1340,6 +1341,7 @@ pub fn assess(
         let detail = match kind {
             "stretch" => format!("skin stretches past {:.1}x", ctx.th.stretch),
             "volume" => "the limb collapses to under half its thickness".into(),
+            "spike" => "spikes out from its neighbours".into(),
             _ => f.detail.clone(),
         };
         push(&mut findings, kind, &f.code, &f.severity, part, vs, worst, detail);

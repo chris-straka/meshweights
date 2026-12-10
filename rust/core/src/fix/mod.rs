@@ -15,7 +15,7 @@ mod helpers;
 mod picking;
 
 pub use candidates::{
-    cleanup, crotch_to_pelvis, external, geodesic, joint_bands, loose_home, map_joints, mirror, optimize, own_bones, transfer,
+    cleanup, crotch_to_pelvis, external, geodesic, joint_bands, loose_home, map_joints, mirror, optimize, own_bones, tear_smooth, transfer,
 };
 pub use cloth::hang_cloth;
 pub use helpers::{dilate, distances, grow, passes, smooth, widths};
@@ -195,6 +195,7 @@ fn kind_words(kind: &str) -> &str {
         "volume" => "collapses",
         "bleed" => "follows a far bone",
         "noise" => "has speckled weights",
+        "spike" => "spikes out from its neighbours",
         k => k,
     }
 }
@@ -305,8 +306,14 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
                 || (failing[ctx.vregion[v] as usize] && ev0.speckle.get(v).is_some_and(|&x| x > ctx.th.noise))
         })
         .collect();
-    // Isolated flags (a stray vertex or two) do not open an area for change.
-    let flagged = drop_small_clusters(model, &flagged, ctx.th.region_min_bad);
+    // Isolated flags (a stray vertex or two) do not open an area for change,
+    // except single-vertex spike findings (F_SPIKE).
+    let mut flagged = drop_small_clusters(model, &flagged, ctx.th.region_min_bad);
+    for v in 0..model.nverts() {
+        if mask[v] & crate::metrics::F_SPIKE != 0 {
+            flagged[v] = true;
+        }
+    }
     let active = grow(model, &flagged, widths::MARGIN * ctx.feature, None);
     let seam = widths::SEAM * ctx.feature;
     if std::env::var_os("WF_DEBUG").is_some() {
@@ -320,7 +327,7 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
     // Incremental trial scoring: only regions touching a changed vertex (or
     // its one-ring), and pieces hanging on changed body triangles, are
     // re-evaluated; every other vertex keeps its cached energy.
-    let score_trial = |wt: &Weights, base: &Weights, base_v: &[f64]| -> (Vec<f64>, Vec<u8>, Vec<bool>) {
+    let score_trial = |wt: &Weights, base: &Weights, base_v: &[f64]| -> (Vec<f64>, Vec<u16>, Vec<bool>) {
         let mut dirty_r = vec![false; ctx.regions.len()];
         let mut changed = vec![false; model.nverts()];
         let mut bones_changed = false;
@@ -438,6 +445,9 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
             Method::Smooth => {
                 push("despeckle".into(), cleanup(cmodel, ctx, &ev0, false), &mut cands);
                 push("smooth".into(), cleanup(cmodel, ctx, &ev0, true), &mut cands);
+                if ev0.flags.iter().any(|&f| f & (crate::metrics::F_STRETCH | crate::metrics::F_THIN) != 0) {
+                    push("tear-smooth".into(), tear_smooth(cmodel, &ev0), &mut cands);
+                }
                 if o.headline_guard {
                     push("own-bones".into(), own_bones(cmodel, ctx), &mut cands);
                 }

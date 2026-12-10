@@ -40,6 +40,12 @@ pub struct Thresholds {
     /// from where Data Transfer weights from the nearest body surface would
     /// put it does not follow the body.
     pub follow: f64,
+    /// Posed displacement of a vertex off both its one-ring centroid and
+    /// median neighbor displacement (fraction of scale) above which a local
+    /// kink triggers `F_SPIKE`.
+    pub spike_disp: f64,
+    /// Minimum posed Laplacian kink (in mean rest edge lengths) for `F_SPIKE`.
+    pub spike_kink: f64,
 }
 
 impl Default for Thresholds {
@@ -58,19 +64,22 @@ impl Default for Thresholds {
             intersect_sep: 0.12,
             region_min_bad: 3,
             follow: 0.08,
+            spike_disp: 0.03,
+            spike_kink: 1.0,
         }
     }
 }
 
-pub const F_STRETCH: u8 = 1;
-pub const F_THIN: u8 = 2;
-pub const F_BLEED: u8 = 4;
-pub const F_NOISE: u8 = 8;
-pub const F_INTERSECT: u8 = 16;
-pub const F_UNWEIGHTED: u8 = 32;
-pub const F_PIECE: u8 = 64;
-pub const F_FOLLOW: u8 = 128;
-pub const FLAG_NAMES: [(u8, &str); 8] = [
+pub const F_STRETCH: u16 = 1;
+pub const F_THIN: u16 = 2;
+pub const F_BLEED: u16 = 4;
+pub const F_NOISE: u16 = 8;
+pub const F_INTERSECT: u16 = 16;
+pub const F_UNWEIGHTED: u16 = 32;
+pub const F_PIECE: u16 = 64;
+pub const F_FOLLOW: u16 = 128;
+pub const F_SPIKE: u16 = 256;
+pub const FLAG_NAMES: [(u16, &str); 9] = [
     (F_STRETCH, "stretch"),
     (F_THIN, "volume"),
     (F_BLEED, "bleed"),
@@ -79,6 +88,7 @@ pub const FLAG_NAMES: [(u8, &str); 8] = [
     (F_UNWEIGHTED, "unweighted"),
     (F_PIECE, "piece_bones"),
     (F_FOLLOW, "piece_follow"),
+    (F_SPIKE, "spike"),
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -293,7 +303,7 @@ pub fn anchor_joints(model: &Model) -> Vec<usize> {
 
 /// Per-vertex results for one weight set.
 pub struct Eval {
-    pub flags: Vec<u8>,
+    pub flags: Vec<u16>,
     /// Continuous deformation energy per vertex (lower is better).
     pub energy: Vec<f64>,
     /// Pose index where each vertex was worst (for the sheet).
@@ -302,7 +312,7 @@ pub struct Eval {
     /// warning, not counted).
     pub pose_bad: Vec<usize>,
     /// Per pose: (vertex, flags) of every vertex that is bad in that pose.
-    pub bad_in_pose: Vec<Vec<(u32, u8)>>,
+    pub bad_in_pose: Vec<Vec<(u32, u16)>>,
     /// Bleed details: vertex -> (bone, weight, excess distance).
     pub bleed: Vec<Option<(u32, f64, f64)>>,
     pub piece_bones: Vec<(String, Vec<String>)>,
@@ -591,10 +601,22 @@ fn evaluate_inner(model: &Model, ctx: &Ctx, w: &Weights, intersect: bool, only: 
         thin: Vec<f64>,
         isect: Vec<bool>,
         follow: Vec<f64>,
+        spike: Vec<f64>,
         /// Speckled vertices: how far each kinks off its neighbours in this
         /// pose, in its mean edge lengths.
         kink: Vec<(u32, f64)>,
     }
+    let ring_rest: Vec<(Vec3, f64)> = (0..nv)
+        .map(|v| {
+            let n = &model.adj[v];
+            if !mask[v] || n.len() < 3 || model.rigid[v] || w[v].is_empty() {
+                return (Vec3::ZERO, 0.0);
+            }
+            let m = n.iter().fold(Vec3::ZERO, |a, &u| a + model.rest[u as usize]) / n.len() as f64;
+            let e = n.iter().map(|&u| (model.rest[u as usize] - model.rest[v]).len()).sum::<f64>() / n.len() as f64;
+            (model.rest[v] - m, e)
+        })
+        .collect();
     // Speckle is judged on how vertices move: a helper's weight counts as
     // its share of the driver plus the rest on the helper's parent, so the
     // clean edge of a helper band is not noise.
@@ -678,11 +700,46 @@ fn evaluate_inner(model: &Model, ctx: &Ctx, w: &Weights, intersect: bool, only: 
                     (v, ((posed[v as usize] - m) - r).len() / e)
                 })
                 .collect();
-            PoseOut { stretch, thin, isect, follow, kink }
+            let median_coord = |xs: &mut Vec<f64>| -> f64 {
+                xs.sort_by(|a, b| a.total_cmp(b));
+                let k = xs.len();
+                if k % 2 == 1 { xs[k / 2] } else { 0.5 * (xs[k / 2 - 1] + xs[k / 2]) }
+            };
+            let spike: Vec<f64> = (0..nv)
+                .map(|v| {
+                    let (l0, e) = ring_rest[v];
+                    if e <= 1e-12 {
+                        return 0.0;
+                    }
+                    let n = &model.adj[v];
+                    let mp = n.iter().fold(Vec3::ZERO, |a, &u| a + posed[u as usize]) / n.len() as f64;
+                    let lp = posed[v] - mp;
+                    let cent_s = (lp.len() - l0.len()).max(0.0) / model.scale;
+                    if cent_s <= th.spike_disp {
+                        return 0.0;
+                    }
+                    let j = w[v].first().map(|x| x.0 as usize).unwrap_or(0);
+                    let r = ctx.mats[p][j].transform_vector(l0);
+                    let kink_e = (lp - r).len() / e;
+                    if kink_e <= th.spike_kink {
+                        return 0.0;
+                    }
+                    let mut dxs: Vec<f64> = n.iter().map(|&u| (posed[u as usize] - model.rest[u as usize]).x).collect();
+                    let mut dys: Vec<f64> = n.iter().map(|&u| (posed[u as usize] - model.rest[u as usize]).y).collect();
+                    let mut dzs: Vec<f64> = n.iter().map(|&u| (posed[u as usize] - model.rest[u as usize]).z).collect();
+                    let med = crate::math::v3(median_coord(&mut dxs), median_coord(&mut dys), median_coord(&mut dzs));
+                    let med_s = ((posed[v] - model.rest[v]) - med).len() / model.scale;
+                    if med_s <= th.spike_disp {
+                        return 0.0;
+                    }
+                    cent_s.min(med_s) / th.spike_disp - 1.0
+                })
+                .collect();
+            PoseOut { stretch, thin, isect, follow, spike, kink }
         })
         .collect();
 
-    let mut flags = vec![0u8; nv];
+    let mut flags = vec![0u16; nv];
     let mut energy = vec![0.0f64; nv];
     let mut pose_max = vec![0.0f64; nv];
     let mut worst_pose = vec![0u32; nv];
@@ -760,7 +817,7 @@ fn evaluate_inner(model: &Model, ctx: &Ctx, w: &Weights, intersect: bool, only: 
             let t = po.thin[v];
             max_stretch[v] = max_stretch[v].max(s);
             min_thin[v] = min_thin[v].min(t);
-            let mut f = 0u8;
+            let mut f = 0u16;
             if s > th.stretch {
                 f |= F_STRETCH;
             }
@@ -773,6 +830,9 @@ fn evaluate_inner(model: &Model, ctx: &Ctx, w: &Weights, intersect: bool, only: 
             if po.follow[v] > th.follow {
                 f |= F_FOLLOW;
             }
+            if po.spike[v] > 0.0 {
+                f |= F_SPIKE;
+            }
             // Soft costs: little for what clean LBS does anyway (moderate
             // stretch, the crushed joint ring, folds), a lot for tears,
             // long collapses, and pieces leaving the body.
@@ -780,7 +840,8 @@ fn evaluate_inner(model: &Model, ctx: &Ctx, w: &Weights, intersect: bool, only: 
                 + 2.0 * (0.5 - t).max(0.0)
                 + if thin_ok[v] { 0.5 + 2.0 * (th.thin - t).max(0.0) } else { 0.0 }
                 + if po.isect[v] { 0.05 } else { 0.0 }
-                + 20.0 * (po.follow[v] - 0.03).max(0.0) * attach_scale[v];
+                + 20.0 * (po.follow[v] - 0.03).max(0.0) * attach_scale[v]
+                + 2.0 * po.spike[v];
             // Half the pose mean, half the worst pose: a tear that shows in
             // one pose of thirty-five still counts.
             energy[v] += 0.5 * e / np;
@@ -788,6 +849,7 @@ fn evaluate_inner(model: &Model, ctx: &Ctx, w: &Weights, intersect: bool, only: 
             let badness = (s - th.stretch).max(0.0)
                 + (th.thin - t).max(0.0)
                 + (po.follow[v] - th.follow).max(0.0)
+                + po.spike[v]
                 + if po.isect[v] { 0.01 } else { 0.0 };
             if badness > worst_val[v] {
                 worst_val[v] = badness;

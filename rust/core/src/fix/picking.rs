@@ -77,7 +77,7 @@ pub(super) fn blend(model: &Model, ctx: &Ctx, cands: &[Candidate], choice: &[usi
 
 /// Flagged-vertex counts per region and flag (`pick::NFLAG` slots in
 /// `FLAG_NAMES` order; self-intersection, a warning, is not counted).
-pub(super) fn flag_counts(ctx: &Ctx, flags: &[u8], regions: Option<&[bool]>) -> Vec<[i64; crate::pick::NFLAG]> {
+pub(super) fn flag_counts(ctx: &Ctx, flags: &[u16], regions: Option<&[bool]>) -> Vec<[i64; crate::pick::NFLAG]> {
     let mut out = vec![[0i64; crate::pick::NFLAG]; ctx.regions.len()];
     for (v, &f) in flags.iter().enumerate() {
         let r = ctx.vregion[v] as usize;
@@ -98,7 +98,7 @@ pub(super) fn flag_counts(ctx: &Ctx, flags: &[u8], regions: Option<&[bool]>) -> 
 /// regions that do not fail yet; unlimited where the region already fails).
 pub(super) type Counts = Vec<[i64; crate::pick::NFLAG]>;
 pub(super) fn fail_limits(model: &Model, ctx: &Ctx, had_fail: &[bool]) -> (Counts, Counts) {
-    use crate::metrics::{F_FOLLOW, F_INTERSECT, F_PIECE, F_UNWEIGHTED, FLAG_NAMES};
+    use crate::metrics::{F_FOLLOW, F_INTERSECT, F_PIECE, F_SPIKE, F_UNWEIGHTED, FLAG_NAMES};
     let mut attached = vec![0i64; ctx.regions.len()];
     for m in ctx.piece_matches.iter().filter(|m| m.3) {
         attached[ctx.vregion[m.0 as usize] as usize] += 1;
@@ -108,7 +108,7 @@ pub(super) fn fail_limits(model: &Model, ctx: &Ctx, had_fail: &[bool]) -> (Count
         .map(|r| {
             std::array::from_fn(|i| {
                 let bit = FLAG_NAMES[i].0;
-                let min = if bit == F_UNWEIGHTED || bit == F_PIECE { 1 } else { ctx.th.region_min_bad as i64 };
+                let min = if bit == F_UNWEIGHTED || bit == F_PIECE || bit == F_SPIKE { 1 } else { ctx.th.region_min_bad as i64 };
                 match bit {
                     F_INTERSECT => i64::MAX,
                     // A piece straying in fewer than half its attached verts is a warning.

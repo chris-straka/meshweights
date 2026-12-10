@@ -6,7 +6,7 @@ use crate::transfer::{TriIndex, inpaint_from_matches, match_subset};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 
-use super::helpers::{deform_bones, dilate, grow, is_piece, passes, pieces_from_body, prune_all, smooth, widths};
+use super::helpers::{deform_bones, dilate, grow, is_piece, passes, pieces_from_body, prune_all, smooth, smooth_inv, widths};
 use super::picking::l1;
 
 // --------------------------------------------------------------- candidates
@@ -16,7 +16,7 @@ use super::picking::l1;
 /// neighbors (a median-like repair that does not smear noise around),
 /// smooth only where the check saw tears or collapse, prune to 4.
 pub fn cleanup(model: &Model, ctx: &Ctx, ev: &Eval, smooth_tears: bool) -> Weights {
-    use crate::metrics::{F_INTERSECT, F_NOISE};
+    use crate::metrics::{F_INTERSECT, F_NOISE, F_SPIKE};
     let th = &ctx.th;
     let deform = deform_bones(model);
     let w: Weights = (0..model.nverts())
@@ -42,12 +42,15 @@ pub fn cleanup(model: &Model, ctx: &Ctx, ev: &Eval, smooth_tears: bool) -> Weigh
     // cleaned).
     let mut shows_in = vec![false; ctx.regions.len()];
     for v in 0..model.nverts() {
-        if ev.flags[v] & F_NOISE != 0 {
+        if ev.flags[v] & (F_NOISE | F_SPIKE) != 0 {
             shows_in[ctx.vregion[v] as usize] = true;
         }
     }
     let seeds: Vec<bool> = (0..model.nverts())
-        .map(|v| ev.flags[v] & F_NOISE != 0 || (shows_in[ctx.vregion[v] as usize] && ev.speckle.get(v).is_some_and(|&x| x > th.noise)))
+        .map(|v| {
+            ev.flags[v] & (F_NOISE | F_SPIKE) != 0
+                || (shows_in[ctx.vregion[v] as usize] && ev.speckle.get(v).is_some_and(|&x| x > th.noise))
+        })
         .collect();
     let noisy_area = dilate(model, &seeds, 2);
     // Worst outliers first and in sequence, so each median sees neighbors
@@ -98,6 +101,19 @@ pub fn cleanup(model: &Model, ctx: &Ctx, ev: &Eval, smooth_tears: bool) -> Weigh
     prune_all(&smooth(model, &w, &mask, n, 0.5))
 }
 
+/// Local inverse-edge-length smoothing around stretched or collapsed vertices
+/// (`F_STRETCH | F_THIN`), bringing short sliver triangles to consistent weights
+/// without blurring coarse boundaries across unrelated bones.
+pub fn tear_smooth(model: &Model, ev: &Eval) -> Weights {
+    use crate::metrics::{F_STRETCH, F_THIN};
+    let torn: Vec<bool> = ev.flags.iter().map(|&f| f & (F_STRETCH | F_THIN) != 0).collect();
+    if !torn.iter().any(|&t| t) {
+        return model.weights.clone();
+    }
+    let mask = dilate(model, &torn, 1);
+    prune_all(&smooth_inv(model, &model.weights, &mask, 3, 0.5))
+}
+
 /// Method 2, geodesic voxel binding (Dionne & de Lasa 2013): weight falls
 /// off with geodesic distance through the voxelized body,
 /// `w = (1 / ((1 - a) d + a d^2))^2`, top 4, then light smoothing.
@@ -140,6 +156,12 @@ pub fn geodesic(model: &Model, ctx: &Ctx) -> Weights {
 /// Restores a standard falloff where the input's is missing, too hard, or
 /// far too wide. Pieces get robust transfer from the new body weights.
 pub fn joint_bands(model: &Model, ctx: &Ctx) -> Weights {
+    // Untrusted open-mesh geodesics cross open seams and assign ribcage/torso
+    // boundaries onto limb bones, creating hard-boundary spikes and tanking
+    // chest/spine scores; skip whole-body geodesic banding when untrusted.
+    if !ctx.geo.solid.trusted {
+        return model.weights.clone();
+    }
     let sk = &model.skel;
     let deform = deform_bones(model);
     let nj = model.njoints();

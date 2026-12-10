@@ -243,7 +243,7 @@ fn base_colors(model: &Model) -> Vec<[f64; 3]> {
 
 /// Paints a pose's reported vertices; returns how many fail (not just
 /// intersect).
-fn paint(model: &Model, colors: &mut [[f64; 3]], bad: &[(u32, u8)], mask: &[u8]) -> usize {
+fn paint(model: &Model, colors: &mut [[f64; 3]], bad: &[(u32, u16)], mask: &[u16]) -> usize {
     let mut n = 0;
     // A piece that leaves the body leaves as a whole: paint all of it.
     let mut torn = vec![false; model.parts.len()];
@@ -269,7 +269,7 @@ fn paint(model: &Model, colors: &mut [[f64; 3]], bad: &[(u32, u8)], mask: &[u8])
     n
 }
 
-fn masked_pose_bad(ev: &Eval, mask: &[u8]) -> Vec<usize> {
+fn masked_pose_bad(ev: &Eval, mask: &[u16]) -> Vec<usize> {
     ev.bad_in_pose.iter().map(|l| l.iter().filter(|(v, f)| f & mask[*v as usize] & !F_INTERSECT != 0).count()).collect()
 }
 
@@ -325,7 +325,7 @@ fn verdict_line(score: f64, pass: bool, fails: usize) -> (String, [u8; 3]) {
 pub struct SheetInfo<'a> {
     pub title: &'a str,
     /// Per-vertex flags to paint (see `report::finding_mask`).
-    pub mask: &'a [u8],
+    pub mask: &'a [u16],
     pub score: f64,
     /// The headline measure: percent of the surface torn (owner.rs, on
     /// this sheet's pose group). The zoomed compare's verdict is by
@@ -539,7 +539,7 @@ const ZOOM_VIEWS: &[(f64, f64, &str)] = &[
 
 /// Vertices to paint in a pose: the failing ones, and all of a piece that
 /// tears off.
-fn failing(model: &Model, bad: &[(u32, u8)], mask: &[u8]) -> Vec<bool> {
+fn failing(model: &Model, bad: &[(u32, u16)], mask: &[u16]) -> Vec<bool> {
     let mut torn = vec![false; model.parts.len()];
     let mut out = vec![false; model.nverts()];
     for &(v, f) in bad {
