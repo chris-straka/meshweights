@@ -119,6 +119,11 @@ pub struct Ctx {
     /// Poses of the set that could not run on this skeleton, one line each
     /// (`poses::resolve_report`).
     pub skipped_poses: Vec<String>,
+    /// Cloth round the legs (`garment::legs`).
+    pub garment: std::sync::Arc<crate::garment::Garment>,
+    /// Skin of an arm's or a leg's region with other skin between it and
+    /// that limb's bone (`behind_skin`).
+    pub behind: std::sync::Arc<Vec<bool>>,
 }
 
 pub struct CtxOpts<'a> {
@@ -217,6 +222,7 @@ impl Ctx {
         let feature = median(per.iter().flatten().copied().collect());
         let feature = if feature > 0.0 { feature } else { 0.02 * model.scale };
         let region_radius: Vec<f64> = per.into_iter().map(median).collect();
+        let behind = std::sync::Arc::new(behind_skin(model, &vregion, &region_bone, &region_radius));
         Ctx {
             class,
             poses,
@@ -233,6 +239,8 @@ impl Ctx {
             piece_transfer,
             feature,
             region_radius,
+            garment: std::sync::Arc::new(crate::garment::legs(model)),
+            behind,
             skipped_poses,
         }
     }
@@ -242,6 +250,22 @@ impl Ctx {
     /// The same check on other poses (the game's clips beside the range of
     /// motion): regions, distances through the body and matches are
     /// shared, only the poses change.
+    /// Whether a vertex is cloth round the legs (`garment::legs`) that
+    /// the legs or the trunk hold: a skirt, a robe, a coat tail. A hand
+    /// hanging beside a thigh is beside the legs too, and is no cloth.
+    pub fn cloth(&self, model: &Model, v: usize) -> bool {
+        use crate::anatomy::Group;
+        if self.garment.wrap[v] == crate::garment::Wrap::Own {
+            return false;
+        }
+        let Some(j) = self.region_bone[self.vregion[v] as usize] else { return false };
+        match model.skel.anatomy.group.get(crate::helpers::owner(&model.skel, j)) {
+            Some(Group::Torso) => true,
+            Some(Group::Limb(n)) => n.starts_with("leg."),
+            _ => false,
+        }
+    }
+
     pub fn with_poses(&self, model: &Model, poses: Vec<Pose>) -> Ctx {
         let mats: Vec<Vec<Mat4>> = poses.par_iter().map(|p| joint_matrices(model, p)).collect();
         let sk = &model.skel;
@@ -251,6 +275,77 @@ impl Ctx {
             .collect();
         Ctx { poses, mats, segs, skipped_poses: Vec::new(), ..self.clone() }
     }
+}
+
+/// Skin in the region of an arm's or a leg's bone with other skin between
+/// it and that bone: the straight line from the vertex to the bone crosses
+/// the surface on the way. Such skin is not round the limb. On a body
+/// standing with its arms down the flank under the armpit is nearer the
+/// upper arm's bone than any other, so it lies in the arm's region, and it
+/// read as arm skin "held back" by the chest on nearly every character of
+/// today's cast (76 findings on 33 of 38 rigs, 2026-12-11) though the chest is
+/// what should hold it. Where arm and trunk are one fused surface nothing
+/// lies between, and the skin stays the limb's to answer for.
+pub fn behind_skin(model: &Model, vregion: &[u32], region_bone: &[Option<usize>], region_radius: &[f64]) -> Vec<bool> {
+    let sk = &model.skel;
+    let nv = model.nverts();
+    let limb_roles = ["upper_arm.L", "upper_arm.R", "forearm.L", "forearm.R", "thigh.L", "thigh.R", "shin.L", "shin.R"];
+    let limbs: Vec<usize> = limb_roles.iter().filter_map(|r| sk.anatomy.roles.get(*r).and_then(|v| v.first().copied())).collect();
+    let mut out = vec![false; nv];
+    for &b in &limbs {
+        let Some(r) = region_bone.iter().position(|&j| j == Some(b)) else { continue };
+        let radius = region_radius[r];
+        if radius <= 0.0 {
+            continue;
+        }
+        let (hd, tl) = (sk.head[b], sk.tail[b]);
+        // Skin within two radii of the bone (further out is not judged as
+        // round the limb at all), and the faces that can lie between.
+        let vs: Vec<usize> = (0..nv).filter(|&v| vregion[v] as usize == r && sk.seg_dist(b, model.rest[v]) <= 2.0 * radius).collect();
+        let near: Vec<bool> = (0..nv).map(|v| sk.seg_dist(b, model.rest[v]) <= 3.0 * radius).collect();
+        let tris: Vec<[u32; 3]> = model.tris.iter().copied().filter(|t| t.iter().any(|&v| near[v as usize])).collect();
+        let hit: Vec<(usize, bool)> = vs
+            .par_iter()
+            .map(|&v| {
+                let p = model.rest[v];
+                let q = hd + (tl - hd) * crate::math::segment_distance(p, hd, tl).0;
+                let d = q - p;
+                let crossed = tris.iter().any(|t| {
+                    if t.contains(&(v as u32)) {
+                        return false;
+                    }
+                    let (a, e1, e2) = (
+                        model.rest[t[0] as usize],
+                        model.rest[t[1] as usize] - model.rest[t[0] as usize],
+                        model.rest[t[2] as usize] - model.rest[t[0] as usize],
+                    );
+                    let h = d.cross(e2);
+                    let det = e1.dot(h);
+                    if det.abs() < 1e-18 {
+                        return false;
+                    }
+                    let s = p - a;
+                    let u = s.dot(h) / det;
+                    if !(0.0..=1.0).contains(&u) {
+                        return false;
+                    }
+                    let qv = s.cross(e1);
+                    let w = d.dot(qv) / det;
+                    if w < 0.0 || u + w > 1.0 {
+                        return false;
+                    }
+                    // Between the vertex and the bone, clear of both ends.
+                    let t = e2.dot(qv) / det;
+                    (0.02..0.98).contains(&t)
+                });
+                (v, crossed)
+            })
+            .collect();
+        for (v, c) in hit {
+            out[v] = c;
+        }
+    }
+    out
 }
 
 /// Joints the rig leaves out of the body: an unweighted joint with no
@@ -791,13 +886,16 @@ fn evaluate_inner(model: &Model, ctx: &Ctx, w: &Weights, intersect: bool, only: 
             }
         }
     }
+    // Cloth round the legs has no thickness of its own to lose: what is
+    // behind a skirt is the legs moving under it.
+    let cloth: Vec<bool> = (0..nv).map(|v| ctx.cloth(model, v)).collect();
     for (p, po) in per_pose.iter().enumerate() {
         // Long collapse zones only: per region, the thin vertices of this
         // pose must span > thin_extent radii along the region's bone.
         let mut thin_ok = vec![false; nv];
         let mut by_region: Vec<Vec<u32>> = vec![Vec::new(); nr];
         for &v in &verts {
-            if po.thin[v] < th.thin {
+            if po.thin[v] < th.thin && !cloth[v] {
                 by_region[ctx.vregion[v] as usize].push(v as u32);
             }
         }
@@ -821,7 +919,7 @@ fn evaluate_inner(model: &Model, ctx: &Ctx, w: &Weights, intersect: bool, only: 
         }
         for &v in &verts {
             let s = po.stretch[v];
-            let t = po.thin[v];
+            let t = if cloth[v] { 1.0 } else { po.thin[v] };
             max_stretch[v] = max_stretch[v].max(s);
             min_thin[v] = min_thin[v].min(t);
             let mut f = 0u8;

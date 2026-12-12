@@ -69,7 +69,10 @@ range-of-motion poses apart: **tears** (the share of the surface inside
 failing findings) and each finding as an area named by part and side,
 with the frame where it is worst: `wrong_bone` (a part moving with a bone
 of another limb, or the torso with a forearm, hand, shin or foot),
-`not_following` (mid-limb skin held back by a bone off the limb),
+`not_following` (mid-limb skin held back by a bone off the limb; skin with
+other skin between it and the limb's bone, such as the flank beside a
+hanging arm, is not the limb's; also cloth round the legs that a leg
+comes through, reported as `cloth over the ...`),
 `stiff_bends` (a belt, buckle, pouch or plate bending), `adrift` (a small
 loose part, such as a lace's bow, coming away from what it sits on),
 `face_lags` (skin of the face more than 2.5 cm from where the head bone
@@ -78,7 +81,13 @@ chin or jaw), `limb_through`
 (a limb inside another part: reported beside the tears, as the clips
 cause it as often as the weights), `stretch` (past 3.5x), `volume`,
 `bleed`, `noise` (only speckle that shows in a pose). Amounts are normalized
-to a 1.75 m body scale. The clips are the file's own embedded animation
+to a 1.75 m body scale. A skirt, robe or coat tail (skin that goes round
+both legs, or hangs beside them) is cloth: blending both thighs and the
+hips there is not a wrong bone and hanging from the hips is not "not
+following"; it is judged by the leg coming through it and by its own
+stretch. Bones a rig leaves without weight (the legs under a robe bound
+to the spine) are not part of the body: nothing is measured against them
+and `fix` binds nothing to them. The clips are the file's own embedded animation
 clips (if present), or `--motion character.glb`'s clips put on the rig by
 bone role (measuring only; nothing is written). The 0-100 score
 follows as the older measure; JSON keeps `score`, `pass` and the findings
@@ -100,7 +109,15 @@ a patch of changed weights that adds more stretched skin to any pose
 weights back; a patch kept on that trade is named in the closing lines.
 Torn skin is not traded: a patch that adds more of it to a pose than 10%
 of the pose's (at least 2 cm² and two faces of the mesh) goes back
-whatever it mends. Where the check finds
+whatever it mends. What goes back is first only the skin that pays (the
+faces that stretch or tear more, and two rings round them); the rest of
+the patch is judged again, and goes back whole if it is still over after
+four rounds or if most of it pays. Every bone that carried skin in the
+input still carries some (one the repair emptied gets its own share back
+where it held most), and a result that reads as a different body (a limb
+or the head on another bone, legs where the input had none, a bone moved
+from the spine into the tail; a chain may only take in a bone that had no
+role) is not returned. Where the check finds
 `face_lags` it gives the skin of the head to the head bone, blending into
 the neck below the jaw (`--no-face-hold` turns that off;
 `--no-shape-guard` turns the surface guard off, to see what it refused).
@@ -230,6 +247,18 @@ it comes out the same on both sides whatever order the helpers are in
 body: hips 0.4, thighs 0.3 / 0.3 came out moving as 0.3 / 0.171). Why: SkinTokens' armpit/groin transition is one
 or two edges wide, so a 90 deg swing tears those edges; widening it
 alone collapses the joint, and the half-turn helper holds the volume.
+
+Both sides by one rule: a fix picks a candidate per region, so the left
+upper arm could come out re-blended over its helper and the right one
+not, and the two shoulders then turn differently. `check` measures how
+far the skin each helper holds trails its limb in a 60° swing (cm on a
+1.75 m body; the larger side over 1.5 cm and the smaller under half of
+it, and at least 1 cm less, is one-sided) and prints a line for a
+one-sided pair (`twist` in `--json`, not part of the score). `fix`
+re-blends the side of a one-sided pair whose helper holds less by the
+same rule (the other side keeps what was picked for it), judged by the
+guards like any other change, and its closing lines give each such
+pair's trail before and after (`twist helpers:`).
 
 A stylized humanoid game mesh, fresh SkinTokens rig (seed 0):
 

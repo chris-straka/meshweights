@@ -68,6 +68,30 @@ The gate (`core/tests/p0_gate.rs`) was rerun with them and passed; none of
 its fixtures has a lagging face. How they were set and on what evidence:
 `docs/rig-score.md`, "The posed skin and the face".
 
+2026-12-11 (clothed bodies; evidence and numbers in `docs/rig-score.md`,
+"Clothed bodies"): `garment::WIDER` 1.5 (a closed cut round both legs is
+cloth when its area is at least 1.5 times the two leg tubes' below it:
+trunks and trousers measured 1.0 to 1.3, a tunic 1.87, coats 1.7 to 3,
+robes 5 and more) on `garment::LEVELS` 200 cuts between ankles and hips;
+`cloth_inside` 0.6 and `cloth_inside_min_m` 0.02 (cloth nearer a posed leg
+bone than 0.6 of that leg's own radius, and at least 2 cm under its skin,
+fails as `not_following`, "cloth over the ..."); in `shape::guard`, 4
+rounds of partial put-back and 2 rings round the faces that pay. No
+existing line was moved. The gate (`core/tests/p0_gate.rs`) was rerun
+with them and passed. No mannequin vertex reads as cloth. Of the 105
+golden lines of `bench/fix_golden.sh` one case changed
+(`mannequin_noise`, method `geodesic`: the mannequin's flank no longer
+reads as its upper arms not following, so the repair of the speckle
+there is kept and the result passes).
+Also 2026-12-11, the twist helpers (`helpers.rs`): `TWIST_SWING` 60°
+and `TWIST_TRAIL_CM` 1.5 (a left/right pair is one-sided when the skin
+the larger side's helper holds trails by more than 1.5 cm in a 60° swing
+and the other side's by less than half of that and at least 1 cm less;
+taken from a rig check run over the game's cast the same day). Neither
+is part of the score or the tears: `check` prints the pair, and `fix`
+re-blends both sides of a one-sided pair. The mannequins carry no
+helpers, so the gate and the fix goldens do not see them.
+
 ## Speed
 
 Fixture check 0.1–0.3 s; a 54k-vertex, 44-bone real character with 252

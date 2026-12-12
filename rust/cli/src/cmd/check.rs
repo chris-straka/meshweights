@@ -20,7 +20,8 @@ pub fn cmd_check(a: &Args) -> ExitCode {
         Ok(x) => x,
         Err(e) => return fail(e),
     };
-    let wf::Checked { model, ctx, ev, rep, .. } = checked;
+    let wf::Checked { model, ctx, ev, mut rep, .. } = checked;
+    rep.twist = wf::report::twist(&model, &model.weights);
     if let Some(vj) = a.get("--vertex-json") {
         let mask = wf::report::finding_mask(&ctx, &ev, &rep);
         let meshes: Vec<serde_json::Value> = model

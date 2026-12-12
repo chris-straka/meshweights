@@ -36,6 +36,14 @@ pub struct PoseReport {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct TwistPair {
+    pub limb: String,
+    pub left_cm: f64,
+    pub right_cm: f64,
+    pub one_sided: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct Report {
     pub tool: String,
     pub version: String,
@@ -67,6 +75,12 @@ pub struct Report {
     /// without the headline.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub verdict: String,
+    /// Left/right twist helper pairs: how far the skin each side's helper
+    /// holds trails its limb in a 60-degree swing (cm on a 1.75 m body,
+    /// `helpers::trail_cm`), and whether the pair is one-sided. Not part
+    /// of the score or the tears.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub twist: Vec<TwistPair>,
     /// What the body was read as and anything the reading could not find.
     pub anatomy: Vec<String>,
 }
@@ -291,10 +305,24 @@ pub fn build(file: &str, model: &Model, ctx: &Ctx, ev: &Eval) -> Report {
         thresholds: th.clone(),
         headline: Vec::new(),
         verdict: String::new(),
+        twist: Vec::new(),
         anatomy: std::iter::once(format!("body: {}", model.skel.anatomy.body.as_str()))
             .chain(model.skel.anatomy.notes.iter().cloned())
             .collect(),
     }
+}
+
+/// The twist helper pairs of weights `w` (`Report::twist`).
+pub fn twist(model: &Model, w: &crate::scene::Weights) -> Vec<TwistPair> {
+    crate::helpers::trails(model, w)
+        .into_iter()
+        .map(|(limb, l, r)| TwistPair {
+            limb: limb.to_string(),
+            left_cm: (l * 10.0).round() / 10.0,
+            right_cm: (r * 10.0).round() / 10.0,
+            one_sided: crate::helpers::one_sided(l, r),
+        })
+        .collect()
 }
 
 pub fn text(r: &Report) -> String {
@@ -302,6 +330,14 @@ pub fn text(r: &Report) -> String {
     if !r.headline.is_empty() {
         s += &format!("{} ({}, {} verts, {} bones)\n", r.file, r.class, r.verts, r.bones);
         s += &crate::owner::text(&r.headline);
+        for t in r.twist.iter().filter(|t| t.one_sided) {
+            let (far, near) = if t.left_cm > t.right_cm { ("left", "right") } else { ("right", "left") };
+            let (a, b) = (t.left_cm.max(t.right_cm), t.left_cm.min(t.right_cm));
+            s += &format!(
+                "twist helpers one-sided: the {far} {}'s helper holds skin that trails by {a:.1} cm in a 60-degree swing, the {near}'s by {b:.1} cm: the two sides turn differently\n",
+                t.limb
+            );
+        }
         s += "older measure:\n";
     }
     let verdict = if r.pass { "PASS" } else { "FAIL" };
