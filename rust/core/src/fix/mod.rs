@@ -214,6 +214,39 @@ pub struct FixResult {
     pub torn_cm2: Option<f64>,
 }
 
+/// Which joints carry any skin.
+fn bones_carrying(model: &Model, w: &Weights) -> Vec<bool> {
+    let mut on = vec![false; model.njoints()];
+    for vw in w {
+        for &(j, x) in vw {
+            if x > 0.0 && (j as usize) < on.len() {
+                on[j as usize] = true;
+            }
+        }
+    }
+    on
+}
+
+/// Every bone that carried skin in the input still carries some: where a
+/// candidate takes the last skin off a bone, the skin that bone held gets
+/// its input weights back. A bone left empty drops out of the body the
+/// check reads off the weights: a hooded robe with fifty vertices on its
+/// head bone lost its head and neck that way, and its head poses with
+/// them (2026-12-11). Returns whether anything was put back.
+fn keep_bones(model: &Model, carried: &[bool], w: &mut Weights) -> bool {
+    let now = bones_carrying(model, w);
+    let lost: Vec<bool> = carried.iter().zip(&now).map(|(&was, &is)| was && !is).collect();
+    if !lost.iter().any(|&l| l) {
+        return false;
+    }
+    for (vw, vin) in w.iter_mut().zip(&model.weights) {
+        if vin.iter().any(|e| e.1 > 0.0 && lost[e.0 as usize]) {
+            *vw = vin.clone();
+        }
+    }
+    true
+}
+
 /// Repairs the weights (see the module docs). With external candidates
 /// it also runs without them and keeps the better result (passes the gate
 /// first, then score): an extra candidate never makes the fix worse than
@@ -411,7 +444,29 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
     let mut cands: Vec<Candidate> = Vec::new();
     // Candidates are scored as they will be applied: only on the active
     // area (seam-blended), the input everywhere else.
+    // Every bone that carries skin in the input still carries skin (see
+    // `keep_bones`).
+    let carried = bones_carrying(model, &model.weights);
+    // Chains the rig leaves out of the body (the legs under a robe bound to
+    // the spine) take no weight from any candidate: bound to them, the
+    // robe's hem follows feet it only hangs beside, and the rig reads as a
+    // different body afterwards, with poses the input was never judged on.
+    let dead = crate::metrics::dead_joints(model, &model.weights);
     let push = |name: String, mut w: Weights, cands: &mut Vec<Candidate>| {
+        if dead.iter().any(|&d| d) {
+            for (vw, vin) in w.iter_mut().zip(&model.weights) {
+                if vw.iter().any(|e| dead[e.0 as usize]) {
+                    vw.retain(|e| !dead[e.0 as usize]);
+                    let sum: f64 = vw.iter().map(|e| e.1).sum();
+                    if sum > 1e-9 {
+                        vw.iter_mut().for_each(|e| e.1 /= sum);
+                    } else {
+                        *vw = vin.clone();
+                    }
+                }
+            }
+        }
+        keep_bones(model, &carried, &mut w);
         model.lock_rigid(&mut w);
         let local = if cands.is_empty() {
             w.clone()
@@ -1266,6 +1321,42 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         rep1 = build(file, model, ctx, &ev);
         choice = vec![0; nr];
     }
+    // The result is the same body as the input: the bone roles are read
+    // off the weights (`anatomy.rs`), and every guard above judged the
+    // result on the input's poses. A result that reads as another body
+    // (legs where the input had a robe) would be checked on poses nothing
+    // here measured, so the input comes back.
+    let mut body_back = false;
+    if w != model.weights && keep_bones(model, &carried, &mut w) {
+        ev = evaluate(model, ctx, &w);
+        rep1 = build(file, model, ctx, &ev);
+    }
+    if w != model.weights {
+        let an = crate::anatomy::analyze(&model.skel, &model.rest, &w);
+        if an.body != model.skel.anatomy.body || an.roles != model.skel.anatomy.roles {
+            if std::env::var_os("WF_DEBUG").is_some() {
+                eprintln!("same body: the result's bone roles differ from the input's; the input comes back");
+                let was = &model.skel.anatomy.roles;
+                for (k, v) in &an.roles {
+                    if was.get(k) != Some(v) {
+                        eprintln!("  role {k}: {:?} -> {:?}", was.get(k), v);
+                    }
+                }
+                for k in was.keys().filter(|k| !an.roles.contains_key(*k)) {
+                    eprintln!("  role {k}: gone");
+                }
+            }
+            w = model.weights.clone();
+            ev = evaluate(model, ctx, &w);
+            rep1 = build(file, model, ctx, &ev);
+            choice = vec![0; nr];
+            traded.clear();
+            put_back.clear();
+            tear_back.clear();
+            face_back = None;
+            body_back = true;
+        }
+    }
     // Never worse than the input on what the check reports: if the result
     // tears more skin than the input on the clips or on the poses (any
     // amount), the input comes back (character line round 3: a fix kept a
@@ -1333,6 +1424,12 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         }
         if let Some(f) = &face_back {
             add(&mut left_alone, f.clone());
+        }
+        if body_back {
+            add(
+                &mut left_alone,
+                "everything: the change made the rig read as a different body (other bones would count as its limbs)".into(),
+            );
         }
         let before = crate::shape::by_pose(model, ctx, &model.weights);
         let after = if w == model.weights { before.clone() } else { crate::shape::by_pose(model, ctx, &w) };

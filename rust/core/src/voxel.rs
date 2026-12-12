@@ -1514,13 +1514,42 @@ pub fn geodesics(model: &Model, res: usize, joints: &[usize]) -> Geo {
     let graph = CutCellGraph::build(&g, model, &ray_data, &tri_grid);
     let cap = (model.scale * 0.75) as f32;
     let nv = model.nverts();
+    // A chain the rig leaves out of the body (`metrics::dead_joints`: the
+    // legs under a robe bound to the spine, a mitten's fingers) is part of
+    // the bone it hangs from: skin beside it is near that bone, so a robe
+    // on the hips is at home down to its hem.
+    let dead = crate::metrics::dead_joints(model, &model.weights);
+    let mut hangs: Vec<Vec<usize>> = vec![Vec::new(); model.njoints()];
+    for d in (0..model.njoints()).filter(|&d| dead[d]) {
+        let mut p = model.skel.jparent[d];
+        while let Some(q) = p {
+            if !dead[q] {
+                hangs[q].push(d);
+                break;
+            }
+            p = model.skel.jparent[q];
+        }
+    }
     let mut near: Vec<Vec<(u32, f32)>> = vec![Vec::new(); nv];
     for chunk in joints.chunks(16) {
         let cols: Vec<(u32, Vec<f32>)> = chunk
             .par_iter()
             .map(|&j| {
-                let seeds =
+                let mut seeds =
                     bone_seeds(&g, &graph, &tri_grid, &vert_grid, &model.rest, &model.tris, &shell, model.skel.head[j], model.skel.tail[j]);
+                for &d in &hangs[j] {
+                    seeds.extend(bone_seeds(
+                        &g,
+                        &graph,
+                        &tri_grid,
+                        &vert_grid,
+                        &model.rest,
+                        &model.tris,
+                        &shell,
+                        model.skel.head[d],
+                        model.skel.tail[d],
+                    ));
+                }
                 let dist = dijkstra(&graph, &seeds, cap);
                 let col: Vec<f32> = (0..nv).map(|v| sample_vertex(&graph, &dist, v, cap)).collect();
                 (j as u32, col)

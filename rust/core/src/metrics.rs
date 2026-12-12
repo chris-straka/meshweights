@@ -253,9 +253,41 @@ impl Ctx {
     }
 }
 
+/// Joints the rig leaves out of the body: an unweighted joint with no
+/// weighted joint below it (the leg chains under a robe bound to the
+/// spine, the fingers of a mitten bound to one finger, an unweighted toe).
+/// Such a chain moves no skin, so it is not a place skin can be near, not
+/// a region and not a bone a repair may bind to: a robe hanging from the
+/// spine read as bleed against the toes it hangs beside (2026-12-11: three
+/// robed characters at 19 to 50% torn), and the fix then bound its hem to
+/// the feet. Helpers are judged by their driver (the fix weights them).
+pub fn dead_joints(model: &Model, w: &Weights) -> Vec<bool> {
+    let n = model.njoints();
+    let mut live = vec![false; n];
+    for vw in w {
+        for &(j, x) in vw {
+            if x > 0.0 && (j as usize) < n {
+                let mut p = Some(j as usize);
+                while let Some(q) = p {
+                    if live[q] {
+                        break;
+                    }
+                    live[q] = true;
+                    p = model.skel.jparent[q];
+                }
+            }
+        }
+    }
+    for h in &model.skel.helpers {
+        live[h.joint] = live[h.driver];
+    }
+    live.iter().map(|l| !l).collect()
+}
+
 /// Joints a vertex can belong to: all but the unweighted roots above the
 /// body (Unreal/MPFB `root`, an armature node), which sit at the floor or
-/// the origin. Counting those as a vertex's nearest bone puts the crotch in
+/// the origin, and the chains left out of the body (`dead_joints`).
+/// Counting those roots as a vertex's nearest bone puts the crotch in
 /// a "Root" region and reads its pelvis weights as bleed. A root is dropped
 /// only when it carries no weight and every weighted joint hangs below it;
 /// any weight on it then counts as bleed (it is far from everything).
@@ -287,7 +319,8 @@ pub fn anchor_joints(model: &Model) -> Vec<usize> {
         });
     }
     let common = common.unwrap_or_else(|| vec![false; n]);
-    let keep: Vec<usize> = (0..n).filter(|&j| weighted[j] || !common[j]).collect();
+    let dead = dead_joints(model, &model.weights);
+    let keep: Vec<usize> = (0..n).filter(|&j| (weighted[j] || !common[j]) && !dead[j]).collect();
     if keep.is_empty() { (0..n).collect() } else { keep }
 }
 
@@ -453,17 +486,48 @@ fn invert4(m: [[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
     Some(inv)
 }
 
+/// Whether weight on joint `j` only holds skin near the limb bone `near`
+/// back toward the trunk: `j` is a torso bone the limb hangs from. That is
+/// what hanging cloth does (a robe on the hips beside a hanging hand, a
+/// long sleeve's drop on the chest), and it never drags skin to where the
+/// body is not: the skin stays with the trunk while the limb moves. Whether
+/// it should have followed the limb is read off the motion (`wrong_bone`,
+/// `not_following`: centimetres in a pose), not off distance at rest: three
+/// robed characters whose robes hung well in the game read 19 to 50% torn
+/// by distance alone (2026-12-11).
+fn hangs_from_trunk(model: &Model, j: usize, near: usize) -> bool {
+    use crate::anatomy::Group;
+    let g = &model.skel.anatomy.group;
+    let (j, near) = (crate::helpers::owner(&model.skel, j), crate::helpers::owner(&model.skel, near));
+    if !matches!(g.get(near), Some(Group::Limb(_))) || !matches!(g.get(j), Some(Group::Torso)) {
+        return false;
+    }
+    let mut p = model.skel.jparent[near];
+    while let Some(q) = p {
+        if q == j {
+            return true;
+        }
+        p = model.skel.jparent[q];
+    }
+    false
+}
+
 /// Static (pose-free) bleed: weight on a bone far from the vertex through
-/// the body. Returns the worst offender.
+/// the body. Returns the worst offender. Weight on the trunk a limb hangs
+/// from is not bleed (`hangs_from_trunk`).
 pub fn bleed_of(ctx: &Ctx, model: &Model, w: &Weights, v: usize) -> Option<(u32, f64, f64)> {
-    let near = ctx.geo.nearest(v)?.1 as f64;
+    let (nj, near) = ctx.geo.nearest(v)?;
+    let near = near as f64;
     let mut worst: Option<(u32, f64, f64)> = None;
     for &(j, wt) in &w[v] {
         if wt < ctx.th.bleed_weight {
             continue;
         }
         let ex = ctx.geo.dist(v, j) as f64 - near;
-        if ex > ctx.th.bleed_excess * model.scale && worst.is_none_or(|b| ex * wt > b.2 * b.1) {
+        if ex > ctx.th.bleed_excess * model.scale
+            && worst.is_none_or(|b| ex * wt > b.2 * b.1)
+            && !hangs_from_trunk(model, j as usize, nj as usize)
+        {
             worst = Some((j, wt, ex));
         }
     }
