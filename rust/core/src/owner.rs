@@ -47,6 +47,11 @@ pub struct Thresholds {
     /// Face lags: skin of the face this far (m, on a 1.75 m body) from
     /// where the head bone alone puts it.
     pub face_lag_m: f64,
+    /// A leg through its cloth: cloth this near the bone of the leg under
+    /// it, as a share of the leg's radius there, and at least
+    /// `cloth_inside_min_m` (m, on a 1.75 m body) under the leg's skin.
+    pub cloth_inside: f64,
+    pub cloth_inside_min_m: f64,
     /// A finding needs this many vertices and this much area (cm^2).
     pub min_verts: usize,
     pub min_area_cm2: f64,
@@ -73,6 +78,11 @@ impl Default for Thresholds {
             // and looked at: a chin up to 2.3 cm behind reads as a head
             // turning, one 7.6 cm behind as a jaw left on the neck.
             face_lag_m: 0.025,
+            // Cloth is "not following" when the leg comes out through it:
+            // nearer the leg's bone than six tenths of the leg's own
+            // radius, the leg's skin is plainly outside the cloth.
+            cloth_inside: 0.6,
+            cloth_inside_min_m: 0.02,
             min_verts: 3,
             min_area_cm2: 2.0,
         }
@@ -899,6 +909,7 @@ pub fn own_bones(model: &Model, ctx: &Ctx, w: &Weights) -> (Vec<usize>, Vec<Grou
         proximal[h.joint] = proximal[h.driver];
     }
     let mut foreign: Vec<Option<(Vec<(u32, f64)>, u32)>> = vec![None; nv];
+    let cloth: Vec<bool> = (0..nv).map(|v| ctx.cloth(model, v)).collect();
     // Lateral position from the midline (character's left positive).
     let leftv = anat.up.cross(anat.forward).normalized();
     let mid = anat.roles.get("hips").map(|h| sk.head[h[0]].dot(leftv)).unwrap_or(0.0);
@@ -927,12 +938,17 @@ pub fn own_bones(model: &Model, ctx: &Ctx, w: &Weights) -> (Vec<usize>, Vec<Grou
                 Group::Limb(n) if n.ends_with(".R") => lat[v] < 0.02 * h,
                 _ => true,
             };
+            // Cloth round the legs (a skirt, a robe, a coat tail) blends
+            // the two legs and the trunk it hangs from: no one of them is
+            // its bone. What a blend does to it shows in the posed skin.
+            let leg = |g: &Group| matches!(g, Group::Limb(n) if n.starts_with("leg."));
             let ok = bo == r
                 || gb == *gr
                 || (core(&gb) && core(gr))
                 || (core(gr) && proximal[bo] && same_side)
                 || (core(&gb) && proximal[r])
-                || (core(&gb) && hops.from(r)[bo] <= 1);
+                || (core(&gb) && hops.from(r)[bo] <= 1)
+                || (cloth[v] && (leg(&gb) || core(&gb)));
             if ok {
                 home.push((b, x));
             } else if far.is_none_or(|f| x > f.1) {
@@ -1003,7 +1019,14 @@ pub fn assess(
     let mut lag_ref: Vec<Option<Vec<(u32, f64)>>> = vec![None; nv];
     for v in 0..nv {
         let b = vbone[v];
-        if model.rigid[v] || !limb_bones.contains(&b) || model.parts[model.vpart[v] as usize].piece {
+        // Cloth round the legs hangs from the hips: held back by them is
+        // how it hangs.
+        if model.rigid[v] || !limb_bones.contains(&b) || model.parts[model.vpart[v] as usize].piece || ctx.cloth(model, v) {
+            continue;
+        }
+        // Skin with other skin between it and the limb's bone is not round
+        // the limb (the flank beside an arm that hangs down).
+        if ctx.behind[v] {
             continue;
         }
         let (hd, tl) = (sk.head[b], sk.tail[b]);
@@ -1024,9 +1047,20 @@ pub fn assess(
     let loose = loose_parts(model, h);
     let sep = ctx.th.intersect_sep * model.scale;
 
+    // Cloth round the legs, and the leg bones it can end up inside of.
+    let cloth_vs: Vec<u32> = (0..nv as u32)
+        .filter(|&v| ctx.cloth(model, v as usize) && !model.rigid[v as usize] && !model.parts[model.vpart[v as usize] as usize].piece)
+        .collect();
+    let leg_bones: Vec<(usize, usize)> = [("thigh.L", 0), ("shin.L", 0), ("thigh.R", 1), ("shin.R", 1)]
+        .iter()
+        .filter_map(|(r, side)| anat.roles.get(*r).and_then(|js| js.first()).map(|&j| (*side, j)))
+        .collect();
+
     struct PoseOut {
         wrong: Vec<(u32, f64)>,
         lag: Vec<(u32, f64)>,
+        /// Cloth inside a leg: vertex, depth (m on a 1.75 m body), the leg bone.
+        inside: Vec<(u32, f64, usize)>,
         face: Vec<(u32, f64)>,
         stiff: Vec<(usize, f64)>,
         adrift: Vec<(usize, f64)>,
@@ -1049,6 +1083,31 @@ pub fn assess(
                     let d = (crate::skin::lbs_vertex(m, r, model.rest[v]) - posed[v]).len();
                     let radius = ctx.region_radius[ctx.vregion[v] as usize];
                     (d > th.lag_radii * radius && d * k > th.lag_min_m).then_some((v as u32, d * k))
+                })
+                .collect();
+            // A leg through its cloth: the cloth ends up well inside the
+            // leg's own skin.
+            let inside = cloth_vs
+                .iter()
+                .filter_map(|&v| {
+                    let x = posed[v as usize];
+                    let mut worst: Option<(f64, usize)> = None;
+                    for &(side, j) in &leg_bones {
+                        let (a, b) = ctx.segs[p][j];
+                        let (t, d) = crate::math::segment_distance(x, a, b);
+                        let at = sk.head[j] + (sk.tail[j] - sk.head[j]) * t;
+                        let Some(r) = ctx.garment.leg_radius(side, at) else { continue };
+                        // Cloth that lies closer than the leg's radius at
+                        // rest (a sash tied on the thigh) is measured from
+                        // where it lies.
+                        let reach = r.min(sk.seg_dist(j, model.rest[v as usize]));
+                        let deep = reach - d;
+
+                        if d < th.cloth_inside * reach && deep * k > th.cloth_inside_min_m && worst.is_none_or(|w| deep > w.0) {
+                            worst = Some((deep, j));
+                        }
+                    }
+                    worst.map(|(deep, j)| (v, deep * k, j))
                 })
                 .collect();
             let stiff = stiff
@@ -1098,7 +1157,7 @@ pub fn assess(
                         .collect()
                 })
                 .unwrap_or_default();
-            PoseOut { wrong, lag, face, stiff, adrift, through }
+            PoseOut { wrong, lag, inside, face, stiff, adrift, through }
         })
         .collect();
 
@@ -1188,6 +1247,34 @@ pub fn assess(
             let lab = bone_label(model, b);
             let part = format!("{lab}, {}", side_word(model, &area, b));
             let detail = format!("does not follow the {lab}: held back by the {by_whom}, up to {:.0} cm off", amt * 100.0);
+            push(&mut findings, "not_following", "D_NOT_FOLLOWING", "fail", part, area, worst, detail);
+        }
+    }
+    // A leg through its cloth.
+    let mut deepest: Vec<(f64, usize, usize)> = vec![(0.0, 0, 0); nv];
+    for (p, po) in per.iter().enumerate() {
+        for &(v, d, j) in &po.inside {
+            if d > deepest[v as usize].0 {
+                deepest[v as usize] = (d, p, j);
+            }
+        }
+    }
+    let mut by: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+    for (v, d) in deepest.iter().enumerate() {
+        if d.0 > 0.0 {
+            by.entry(d.2).or_default().push(v as u32);
+        }
+    }
+    for (b, vs) in by {
+        let mut flag = vec![false; nv];
+        for &v in &vs {
+            flag[v as usize] = true;
+        }
+        for area in areas(model, &flag) {
+            let (amt, worst, _) = area.iter().map(|&v| deepest[v as usize]).fold((0.0, 0, 0), |a, b| if b.0 > a.0 { b } else { a });
+            let lab = bone_label(model, b);
+            let part = format!("cloth over the {lab}, {}", side_word(model, &area, b));
+            let detail = format!("does not follow the {lab}: the leg comes through it, up to {:.0} cm of it inside the leg", amt * 100.0);
             push(&mut findings, "not_following", "D_NOT_FOLLOWING", "fail", part, area, worst, detail);
         }
     }

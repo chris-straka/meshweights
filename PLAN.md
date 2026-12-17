@@ -141,24 +141,43 @@ Checks skin weights by bending the rig (range-of-motion poses and the game’s c
 - Callers: `tripo_rig.py`, `creature_route.py`, `creature_blind.py`, `pick_score.py`, bodywrap `tools/base_body/job_rig.sh`, retopo `bench/creature/gamebench.sh` (as `weights-new` on the benchmark worker).
 - Both route callers fall back to `<sibling>/weightforge/rust/target/release/weights` (motion `tripo_rig.py:154`, skintokens `creature_route.py:127`). Since the rename that path doesn't exist, so they work only when `weights` is on PATH or `WEIGHTS_BIN` is set.
 - Tests: 14 integration files in `rust/core/tests` (`never_worse`, `p0_gate`, `p2_gate`, `blind` and others), 25 unit tests, `rust/cli/tests/cli_contract.rs`, and a headless Blender test (`blender/tests/test_headless.py`).
-- Last measured run: the 10 generated cast rigs on the benchmark worker, 2026-11-16 (`docs/phase-4.md`). 0 of 10 got worse. Mean tears went from 3.58% to 3.12% (uncut) and 3.00% (leg cut). The audit could not find the artifacts or rerun the suite.
+- Last measured run: 38 of today's clothed cast rigs, raw, on this machine, 2026-12-11 (`bench/cast_today.py`; `docs/rig-score.md`, "Clothed bodies"). With the checker corrected for clothing, mean tears go from 4.33% to 3.58% in the clips and from 4.63% to 3.13% on the poses, and torn skin in the clips from 1,354 to 674 cm² a rig. On the poses no rig has more tears than raw; in the clips 4 of 38 do, because the build does not give `fix` the clips (with them: none). The fix before this work, read by the same checker: 3.97% and 4.01%, torn 1,286 cm². Twist helpers left one-sided: 7 of 73 pairs (before: 12 to 13, all made by the fix).
+- The run before: the 10 generated cast rigs on the benchmark worker, 2026-11-16 (`docs/archive/phase-4.md`). 0 of 10 got worse. Mean tears went from 3.58% to 3.12% (uncut) and 3.00% (leg cut). The audit could not find the artifacts or rerun the suite.
 
 ### Its benchmark
 
 - **Number:** tears, the share of surface inside failing findings, on the game’s clips and the poses (`docs/rig-score.md`). `fix` must never make tears worse (`tests/never_worse.rs`).
 - **Blind pairs:** claims are judged at the game’s follow camera, with a can't-tell control and a planted left/right swap (`docs/blind.md`). The old 0-100 score is retired wherever judge and tears agree against it.
-- **Trust for humans: fair.** It can fail (control, planted). The lines were set between hand-made rigs (median 0.36%) and the generated cast (median 4.1%).
+- **Trust for humans: fair on bodies in body suits, lower on clothed ones.** It can fail (control, planted). The lines were set between hand-made rigs (median 0.36%) and the generated cast of 2026-11 (median 4.1%), all without loose clothing.
+- **Overfitting check, 2026-12-11** (`docs/rig-score.md`, "Clothed bodies"):
+  - The fix's gain was not fitted to particular rigs: on rigs made before its last change it cut tears 10% (clips) and 12% (poses), on rigs made after it 13% and 15%. Small on both.
+  - The checker was fitted to a kind of body. On today's clothed cast it read 4 to 33% torn on rigs that show nothing torn at the game camera; most of it was cloth (skirts, coat tails, robes over unused leg bones) and the flank under a hanging arm. The fix believed it and made one robe worse while reporting it better.
+  - Corrected the same day (unused bones, cloth round the legs, skin beside a limb); numbers in the doc. With the corrected checker the new fix cuts clip tears 15% on the tuning rigs and 18% on the six held-out rigs nobody looked at (poses 35% and 29%).
 - **Problems:**
-  - No held-out set. The 2026-11-16 ranking change (59733da: `EDIT_MU` 0.04, energy caps) was tuned and measured on the same 10 cast rigs.
+  - The held-out set of today's cast is used up: three of its nine rigs were looked at while the cloth rules were designed. Freeze the next generated characters before anyone looks at them (meshweights-12).
+  - The cloth rules cover the legs. Wide sleeves and shoulder capes are still judged as arm skin (meshweights-13).
+  - The older held-out set (`bench/held_out.json`, 2 humans and 3 creatures) and the 10 cast rigs of 2026-11 are on the benchmark worker and were not rerun for the 2026-12-11 changes; the 7 older auto-rigged bodies on this machine were: six the same as with the old fix or better, one creature now left unchanged because the old fix's result for it reads as another body.
   - Creatures are not calibrated. Tears' lines come from human clips. Four-legged bodies get no clips, only poses (`rig-score.md`, "Known limits"). On hand-made low-poly animals the old score read 3.7 to 21.9 (retopo `docs/log.md`, Round 1). Yet tears is what judges every creature cut and creature rig.
   - The blind judge is one model on small counts (5 of 6 claims).
 
 ### Where it falls short
 
-- Generated cast rigs it can't repair: `cast_07` still 8.4% / 6.7% tears after `fix`, and `cast_08` 4.7% (`docs/phase-4.md`).
-- Overhead clips: `attack_3` (arms overhead) fails the recheck (`docs/phase-5.md`).
-- Bodies that touch themselves: crotch and armpit skin bridges between limbs on fused generated bodies (`docs/research-2026-11.md`, ranked list). Bodywrap's base body has a leg-through-torso warning of 123 cm² at `hip_forward` (audit, `body-tools.md:58`).
-- Creatures: creature 1 has 10.8% tears on decimate's cut (retopo `docs/log.md:41`). Quaternius hooves weighted to IK bones read as "wrong bone" (`rig-score.md:155`).
+On today's cast (38 clothed rigs, 2026-12-11), after `fix`:
+
+- Small gain in the clips: the area in failing findings falls 15% (67,236 → 57,343 cm² over the 38 rigs), tears 17%. At the game camera, in the poses the cast plays, a fixed rig cannot be told from the raw one; the gain shows in the hero's combat clips.
+- Cloth with no bones of its own: a long coat or robe when the character kneels or falls, the shins folding up through the back of it (16% of what is still flagged, 15 rigs). Weights alone cannot settle it (meshweights-14).
+- Sleeves and capes: ragged or wide sleeves moving with the thigh they touch (10%, 5 rigs), wizard sleeves stretching (5%, 3 rigs), a robe's sleeve spreading into a wing when the arm points (1 rig, unchanged by `fix`). The cloth rules cover the legs only (meshweights-13).
+- Bodies that touch themselves: the inner thigh moving with the other thigh where the legs are one surface at the crotch (10%, 24 rigs), and the armpit proper (3%, 12 rigs).
+- Limbs collapsing in deep bends (`volume` on thighs, upper arms, forearms: 22%).
+- The poses-only build: 4 of 38 rigs come out with more tears in the clips than raw (meshweights-15).
+- Twist helpers one-sided: every raw cast rig has its helpers unweighted, and `fix` weights them region by region; 7 of 73 pairs still come out one-sided (the guards gave the re-blend back). `check` prints the pair; how much it shows at the game camera was not measured.
+
+From the older corpus (on the benchmark worker; not rerun on 2026-12-11):
+
+- Generated cast rigs it can't repair: `cast_07` still 8.4% / 6.7% tears after `fix`, and `cast_08` 4.7% (`docs/archive/phase-4.md`).
+- Overhead clips: `attack_3` (arms overhead) fails the recheck (`docs/archive/phase-5.md`).
+- Bodies that touch themselves: crotch and armpit skin bridges between limbs on fused generated bodies (`docs/archive/research-2026-11.md`, ranked list). Bodywrap's base body has a leg-through-torso warning of 123 cm² at `hip_forward` (audit, `body-tools.md:58`).
+- Creatures: creature 1 has 10.8% tears on decimate's cut (retopo `docs/log.md:41`). Quaternius hooves weighted to IK bones read as "wrong bone" (`rig-score.md`, "Known limits").
 
 ### Code health
 
@@ -231,6 +250,25 @@ Checks skin weights by bending the rig (range-of-motion poses and the game’s c
   - What: (1) add a posed silhouette / Laplacian spike or absolute-displacement check (scaled to body height) that fires on coarse single-vertex hard-boundary spikes without waiting for 3.5x edge ratio or 3 vertices in the same region, and (2) guard `geodesic-band` (especially when `solid.trusted == false` / `D_OPEN_MESH`) so clearing an armpit stretch cannot create a spike or tank adjacent chest/spine scores.
   - Gate: add a synthetic coarse-mesh single-vertex armpit-spike regression test in `rust/core/tests/` that fails on today's `main` (scores 0 bad in `arm_up`) and passes with the spike flagged in `check` and painted on `sheet`, plus `weights fix` never introduces a spike; keep the P0 gate, `never_worse.rs`, and full cargo checks (`cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo test --locked --release`) green.
   - Who: Opus. Needs: none.
+
+- **meshweights-12. Freeze a held-out set of clothed cast rigs.**
+  - Why: the nine rigs made after 2026-12-10 were the held-out set for the 2026-12-11 changes and are used up (three were looked at during design).
+  - What: the next 8 or more generated characters, raw, listed by kind with sha256s before anyone runs `check` on them; files stay outside the repo. `bench/cast_today.py` takes them as `"set": "held_out"`.
+  - Gate: a change to `fix` or to a line is scored on them once, beside the tuning set.
+  - Who: Fable. Needs: none.
+- **meshweights-13. Cloth on the arms.**
+  - Why: after the leg rules, the largest findings left on today's cast are wide sleeves (stretch on forearms, 500 to 1,200 cm² a sleeve on two robed rigs) and shoulder capes (upper arm "volume" and "not following").
+  - What: the garment cuts of `garment.rs` across each arm (a sleeve is a cut far wider than the arm's own tube at the wrist; a cape is skin beside the arm), judged like leg cloth: by the arm coming through it and by its own stretch.
+  - Gate: a mannequin with a wide sleeve and one with a shoulder cape fail today for the wrong reason and pass; a sleeve bound to the other arm still fails; held-out set of meshweights-12.
+  - Who: Opus. Needs: meshweights-12.
+- **meshweights-14. Cloth that a kneeling leg comes through.**
+  - Why: a long coat or robe has no bones of its own. When the character kneels or falls, the shins fold up through the back of it (`cloth over the shin`, 31 findings on 38 rigs). Weights alone can only choose between the cloth staying behind and the cloth riding up with the shin.
+  - What: decide per garment which is less wrong at the game camera (blind pairs), or give long garments a bone chain (TailorRig's idea, `docs/archive/research-2026-11.md`); the second moves outside "weights only".
+  - Who: owner's call first.
+- **meshweights-15. The build gives `fix` the clips.**
+  - Why: the game's build runs `weights fix --poses ...` without `--motion`, so the never-worse guard and the posed-surface guard see the poses only. On the 38 cast rigs of 2026-12-11, 4 came out with more tears in the clips than raw; given the clips, none did in either group, clips tears fell 19% instead of 17% and torn skin in the clips 58% instead of 50% (poses tears 26% instead of 32%), for about 1.5 times the run time.
+  - What: pass the hero's clips (`--motion`, `--motion-clips`) in the build's fix step. The change is in the build tool, not here.
+  - Who: Carbon. Needs: none.
 
 ### Name
 

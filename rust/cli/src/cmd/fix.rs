@@ -245,6 +245,9 @@ pub fn cmd_fix(a: &Args) -> ExitCode {
             println!("  traded: {}", list(&f.traded));
         }
     }
+    if !f.twist.is_empty() {
+        println!("  twist helpers: {}", f.twist.join("; "));
+    }
     if f.only_worse {
         println!("  every change tried made the character worse: the output is the input, unchanged");
     }

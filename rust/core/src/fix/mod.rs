@@ -167,6 +167,11 @@ pub struct FixReport {
     /// each takes more than twice that much skin out of the tears.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub traded: Vec<String>,
+    /// Left/right twist helper pairs that were one-sided going in or
+    /// coming out, with the skin each side's helper trails by (cm in a
+    /// 60-degree swing, `helpers::trail_cm`) before and after.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub twist: Vec<String>,
     /// Every change the fix tried made things worse and was put back: the
     /// output is the input.
     pub only_worse: bool,
@@ -213,6 +218,101 @@ pub struct FixResult {
     /// Skin inside failing headline findings after the fix (cm^2 on a
     /// 1.75 m body, poses and clips together), when the guard judged.
     pub torn_cm2: Option<f64>,
+}
+
+/// Which joints carry any skin.
+fn bones_carrying(model: &Model, w: &Weights) -> Vec<bool> {
+    let mut on = vec![false; model.njoints()];
+    for vw in w {
+        for &(j, x) in vw {
+            if x > 0.0 && (j as usize) < on.len() {
+                on[j as usize] = true;
+            }
+        }
+    }
+    on
+}
+
+/// Every bone that carried skin in the input still carries some: where a
+/// candidate takes the last skin off a bone, the bone gets its input share
+/// back on the skin it held most of (at least half its largest weight on
+/// any vertex), and the vertex's other weights make room for it. A bone
+/// left empty drops out of the body the check reads off the weights: a
+/// hooded robe with fifty vertices on its head bone lost its head and
+/// neck that way, and its head poses with them (2026-12-11). Only the
+/// bone's own share goes back, not the vertex's whole input: a small bone
+/// with a thin share on a limb's skin would otherwise undo the repair of
+/// that limb (a five-bone body lost one that way). Returns whether
+/// anything was put back.
+fn keep_bones(model: &Model, carried: &[bool], w: &mut Weights) -> bool {
+    let now = bones_carrying(model, w);
+    let lost: Vec<bool> = carried.iter().zip(&now).map(|(&was, &is)| was && !is).collect();
+    if !lost.iter().any(|&l| l) {
+        return false;
+    }
+    let mut most = vec![0.0f64; lost.len()];
+    for vin in &model.weights {
+        for &(j, x) in vin {
+            if lost[j as usize] {
+                most[j as usize] = most[j as usize].max(x);
+            }
+        }
+    }
+    for (vw, vin) in w.iter_mut().zip(&model.weights) {
+        let back: Vec<(u32, f64)> =
+            vin.iter().copied().filter(|e| e.1 > 0.0 && lost[e.0 as usize] && e.1 >= 0.5 * most[e.0 as usize]).collect();
+        if back.is_empty() {
+            continue;
+        }
+        let share: f64 = back.iter().map(|e| e.1).sum::<f64>().min(1.0);
+        let room = 4usize.saturating_sub(back.len());
+        let mut rest = crate::scene::normalize_vw(std::mem::take(vw));
+        rest.truncate(room);
+        let sum: f64 = rest.iter().map(|e| e.1).sum();
+        if sum > 0.0 && share < 1.0 {
+            rest.iter_mut().for_each(|e| e.1 *= (1.0 - share) / sum);
+        } else {
+            rest.clear();
+        }
+        rest.extend(back);
+        *vw = crate::scene::normalize_vw(rest);
+    }
+    true
+}
+
+/// Whether two readings of a rig are the same body: the same kind, the
+/// same roles, every single-bone role on the same bone, and every bone
+/// that had a role still in it. A chain (`spine*`, `tail*`) may only take
+/// in a bone that had no role: a spine bone that led no skin of its own
+/// gets the skin round it in a repair, and the body is the one it was (a
+/// four-bone body lost its repair to that, 2026-12-11). A bone moving
+/// from the spine into the tail is another body, checked on other poses
+/// (a five-bone creature passed the fix's own check at 3% torn and read
+/// back at 11%).
+fn same_body(was: &crate::anatomy::Anatomy, now: &crate::anatomy::Anatomy) -> bool {
+    use crate::anatomy::is_chain_role;
+    use std::collections::BTreeSet;
+    if was.body != now.body || was.roles.len() != now.roles.len() {
+        return false;
+    }
+    let roles_of = |a: &crate::anatomy::Anatomy| -> BTreeMap<usize, BTreeSet<String>> {
+        let mut m: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+        for (k, js) in &a.roles {
+            for &j in js {
+                m.entry(j).or_default().insert(k.clone());
+            }
+        }
+        m
+    };
+    let (rw, rn) = (roles_of(was), roles_of(now));
+    let none = BTreeSet::new();
+    // Every role is there, single-bone roles on the same bone; every bone
+    // keeps the roles it had, and gains at most a chain when it had none.
+    now.roles.iter().all(|(k, v)| was.roles.get(k).is_some_and(|u| u == v || is_chain_role(k)))
+        && rn.keys().chain(rw.keys()).all(|j| {
+            let (a, b) = (rw.get(j).unwrap_or(&none), rn.get(j).unwrap_or(&none));
+            a.is_subset(b) && (a == b || (!a.iter().any(|k| is_chain_role(k)) && b.difference(a).all(|k| is_chain_role(k))))
+        })
 }
 
 /// Repairs the weights (see the module docs). With external candidates
@@ -418,7 +518,29 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
     let mut cands: Vec<Candidate> = Vec::new();
     // Candidates are scored as they will be applied: only on the active
     // area (seam-blended), the input everywhere else.
+    // Every bone that carries skin in the input still carries skin in the
+    // result (see `keep_bones`). One candidate may take a bone off the
+    // skin it tried: giving it back there spoils the candidate.
+    let carried = bones_carrying(model, &model.weights);
+    // Chains the rig leaves out of the body (the legs under a robe bound to
+    // the spine) take no weight from any candidate: bound to them, the
+    // robe's hem follows feet it only hangs beside, and the rig reads as a
+    // different body afterwards, with poses the input was never judged on.
+    let dead = crate::metrics::dead_joints(model, &model.weights);
     let push = |name: String, mut w: Weights, cands: &mut Vec<Candidate>| {
+        if dead.iter().any(|&d| d) {
+            for (vw, vin) in w.iter_mut().zip(&model.weights) {
+                if vw.iter().any(|e| dead[e.0 as usize]) {
+                    vw.retain(|e| !dead[e.0 as usize]);
+                    let sum: f64 = vw.iter().map(|e| e.1).sum();
+                    if sum > 1e-9 {
+                        vw.iter_mut().for_each(|e| e.1 /= sum);
+                    } else {
+                        *vw = vin.clone();
+                    }
+                }
+            }
+        }
         model.lock_rigid(&mut w);
         let local = if cands.is_empty() {
             w.clone()
@@ -1142,6 +1264,26 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
     let mut face_back: Option<String> = None;
     let mut put_back: Vec<crate::shape::PutBack> = Vec::new();
     let mut traded: Vec<crate::shape::PutBack> = Vec::new();
+    // Twist helpers held to one rule on both sides (`helpers::even_twist`):
+    // a pair that comes out one-sided, whether the picks made it so or the
+    // input was, is re-blended on both sides, and the guards below judge
+    // that like any other change.
+    if let Some(we) = crate::helpers::even_twist(model, &w) {
+        if std::env::var_os("WF_DEBUG").is_some() {
+            eprintln!("twist: evened {:?} -> {:?}", crate::helpers::trails(model, &w), crate::helpers::trails(model, &we));
+        }
+        w = we;
+        ev = evaluate(model, ctx, &w);
+        rep1 = build(file, model, ctx, &ev);
+    }
+    // A bone the picks emptied gets its share back before the guards
+    // judge the result (`keep_bones`): put back after them, it tore a
+    // hooded robe's shoulder in a head turn nothing had looked at. The
+    // guards may put skin back in turn, so it is seen to once more below.
+    if w != model.weights && keep_bones(model, &carried, &mut w) {
+        ev = evaluate(model, ctx, &w);
+        rep1 = build(file, model, ctx, &ev);
+    }
     if o.headline_guard && w != model.weights {
         let (wg, back) = crate::owner::guard(model, &groups, &model.weights, &w);
         tear_back = back.clone();
@@ -1276,6 +1418,42 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         rep1 = build(file, model, ctx, &ev);
         choice = vec![0; nr];
     }
+    // The result is the same body as the input: the bone roles are read
+    // off the weights (`anatomy.rs`), and every guard above judged the
+    // result on the input's poses. A result that reads as another body
+    // (legs where the input had a robe) would be checked on poses nothing
+    // here measured, so the input comes back.
+    let mut body_back = false;
+    if w != model.weights && keep_bones(model, &carried, &mut w) {
+        ev = evaluate(model, ctx, &w);
+        rep1 = build(file, model, ctx, &ev);
+    }
+    if w != model.weights {
+        let an = crate::anatomy::analyze(&model.skel, &model.rest, &w);
+        let was = &model.skel.anatomy.roles;
+        if !same_body(&model.skel.anatomy, &an) {
+            if std::env::var_os("WF_DEBUG").is_some() {
+                eprintln!("same body: the result's bone roles differ from the input's; the input comes back");
+                for (k, v) in &an.roles {
+                    if was.get(k) != Some(v) {
+                        eprintln!("  role {k}: {:?} -> {:?}", was.get(k), v);
+                    }
+                }
+                for k in was.keys().filter(|k| !an.roles.contains_key(*k)) {
+                    eprintln!("  role {k}: gone");
+                }
+            }
+            w = model.weights.clone();
+            ev = evaluate(model, ctx, &w);
+            rep1 = build(file, model, ctx, &ev);
+            choice = vec![0; nr];
+            traded.clear();
+            put_back.clear();
+            tear_back.clear();
+            face_back = None;
+            body_back = true;
+        }
+    }
     // Never worse than the input on what the check reports: if the result
     // tears more skin than the input on the clips or on the poses (any
     // amount), the input comes back (character line round 3: a fix kept a
@@ -1344,6 +1522,12 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         if let Some(f) = &face_back {
             add(&mut left_alone, f.clone());
         }
+        if body_back {
+            add(
+                &mut left_alone,
+                "everything: the change made the rig read as a different body (other bones would count as its limbs)".into(),
+            );
+        }
         let before = crate::shape::by_pose(model, ctx, &model.weights);
         let after = if w == model.weights { before.clone() } else { crate::shape::by_pose(model, ctx, &w) };
         skin = before
@@ -1407,6 +1591,26 @@ fn fix_once(file: &str, model: &Model, ctx: &Ctx, o: &FixOpts) -> FixResult {
         left_alone,
         not_fixed,
         traded: traded.iter().map(|b| format!("{} ({})", b.part, b.why)).collect(),
+        twist: {
+            let (t0, t1) = (crate::helpers::trails(model, &model.weights), crate::helpers::trails(model, &w));
+            t0.iter()
+                .zip(&t1)
+                .filter(|(a, b)| crate::helpers::one_sided(a.1, a.2) || crate::helpers::one_sided(b.1, b.2))
+                .map(|(a, b)| {
+                    let word = |l: f64, r: f64| if crate::helpers::one_sided(l, r) { "one-sided" } else { "even" };
+                    format!(
+                        "{}: left {:.1} / right {:.1} cm ({}) -> {:.1} / {:.1} cm ({})",
+                        a.0,
+                        a.1,
+                        a.2,
+                        word(a.1, a.2),
+                        b.1,
+                        b.2,
+                        word(b.1, b.2)
+                    )
+                })
+                .collect()
+        },
         only_worse,
         loose_parts_homed: if adrift0.is_empty() {
             0
@@ -1430,4 +1634,81 @@ pub fn ranks_below(a: &Report, b: &Report) -> bool {
 /// Mean L1 distance (halved, so 0..1 per vertex) between two weight sets.
 pub fn weight_error(a: &Weights, b: &Weights) -> f64 {
     a.iter().zip(b).map(|(x, y)| 0.5 * l1(x, y)).sum::<f64>() / a.len().max(1) as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures;
+
+    fn mannequin() -> Model {
+        Model::from_glb(fixtures::to_glb(&fixtures::build("clean"))).unwrap()
+    }
+
+    /// A bone a repair emptied gets its own share back where it held most,
+    /// and nothing else of the repair is undone: with the whole vertex put
+    /// back wherever the bone had any weight, a small bone with a thin
+    /// share on a limb undid that limb's repair.
+    #[test]
+    fn an_emptied_bone_gets_its_share_back_and_the_repair_stays() {
+        let m = mannequin();
+        let hand = m.skel.names.iter().position(|n| n == "DEF-hand.L").unwrap() as u32;
+        let fore = m.skel.names.iter().position(|n| n == "DEF-forearm.L").unwrap() as u32;
+        let on_hand: Vec<usize> = (0..m.nverts()).filter(|&v| m.weights[v].iter().any(|e| e.0 == hand && e.1 > 0.0)).collect();
+        let most = on_hand.iter().map(|&v| m.weights[v].iter().find(|e| e.0 == hand).unwrap().1).fold(0.0, f64::max);
+        let core = |v: usize| m.weights[v].iter().any(|e| e.0 == hand && e.1 >= 0.5 * most);
+        assert!(on_hand.iter().any(|&v| !core(v)), "the hand has no thin share anywhere");
+        // The repair: everything the hand touched goes to the forearm.
+        let mut w = m.weights.clone();
+        for &v in &on_hand {
+            w[v] = vec![(fore, 1.0)];
+        }
+        let repair = w.clone();
+        let carried = bones_carrying(&m, &m.weights);
+        assert!(keep_bones(&m, &carried, &mut w));
+        assert!(bones_carrying(&m, &w)[hand as usize], "the hand carries no skin");
+        for &v in &on_hand {
+            if core(v) {
+                let (x, x0) = (w[v].iter().find(|e| e.0 == hand).unwrap().1, m.weights[v].iter().find(|e| e.0 == hand).unwrap().1);
+                assert!((x - x0).abs() < 1e-9, "vertex {v}: the hand's share came back as {x}, was {x0}");
+                assert!((w[v].iter().map(|e| e.1).sum::<f64>() - 1.0).abs() < 1e-9);
+            } else {
+                assert_eq!(w[v], repair[v], "vertex {v}: a thin share of the hand undid the repair");
+            }
+        }
+        // Nothing lost, nothing touched.
+        let mut same = m.weights.clone();
+        assert!(!keep_bones(&m, &carried, &mut same));
+        assert_eq!(same, m.weights);
+    }
+
+    #[test]
+    fn a_chain_may_change_length_and_a_role_may_not_move() {
+        let m = mannequin();
+        let was = &m.skel.anatomy;
+        assert!(same_body(was, was));
+        let chain = was.roles.keys().find(|k| crate::anatomy::is_chain_role(k)).expect("the mannequin has a chain role").clone();
+        // The input read the chain one bone short, its last bone in no role.
+        let mut short = was.clone();
+        let last = short.roles.get_mut(&chain).unwrap().pop().unwrap();
+        assert!(same_body(&short, was), "{chain} taking in a bone with no role reads as another body");
+        assert!(!same_body(was, &short), "{chain} one bone shorter reads as the same body");
+        // That bone in another role instead: another body.
+        let mut moved_on = short.clone();
+        let (k, js) = moved_on.roles.iter_mut().find(|(k, _)| **k != chain).unwrap();
+        let k = k.clone();
+        js.push(last);
+        assert!(!same_body(was, &moved_on), "the last bone of {chain} moved into {k} reads as the same body");
+        let mut moved = was.clone();
+        let (a, b) = (moved.roles["thigh.L"].clone(), moved.roles["thigh.R"].clone());
+        moved.roles.insert("thigh.L".into(), b);
+        moved.roles.insert("thigh.R".into(), a);
+        assert!(!same_body(was, &moved), "the thighs swapped and it reads as the same body");
+        let mut fewer = was.clone();
+        fewer.roles.remove("head");
+        assert!(!same_body(was, &fewer), "a body without its head reads as the same body");
+        let mut more = was.clone();
+        more.roles.insert("tail*".into(), vec![0]);
+        assert!(!same_body(was, &more), "a body with a tail reads as the same body");
+    }
 }

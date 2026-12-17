@@ -243,9 +243,12 @@ fn weight_of(flags: u8) -> f64 {
 /// failing findings, on it and its rim). Torn skin is not for trading: a
 /// patch that adds more of it to a pose than `torn_slack` goes back
 /// whatever it mends (a patch kept for mending a shin's tears had opened
-/// a hole at the hip in a crouch). A patch over either gets the input's
-/// weights back, round after round. A patch put back is exactly
-/// the input there, so the rounds end.
+/// a hole at the hip in a crouch). A patch over either gives back the
+/// skin that pays for it (the faces that stretch or tear more, and two
+/// rings round them) and is judged again; a patch still over after four
+/// rounds, or one that mostly pays, gets the input's weights back whole.
+/// Skin put back is exactly the input there, so the rounds end, and what
+/// is kept has passed the same test as before.
 ///
 /// Half: on the characters this was set on (2026-12-09) a repair that
 /// took 130 cm^2 of an upper arm out of the tears for a 256 cm^2 web under
@@ -256,41 +259,64 @@ pub fn guard(model: &Model, groups: &[(&Ctx, bool)], input: &Weights, output: &W
     let none = |w: &Weights| Guarded { weights: w.clone(), back: Vec::new(), traded: Vec::new() };
     let Some(&(rctx, _)) = groups.first() else { return none(output) };
     let nv = model.nverts();
-    let changed: Vec<bool> = (0..nv).map(|v| input[v] != output[v]).collect();
-    if !changed.iter().any(|&c| c) {
+    if !(0..nv).any(|v| input[v] != output[v]) {
         return none(output);
     }
-    let patches = crate::owner::areas(model, &changed);
-    let mut patch_of = vec![usize::MAX; nv];
-    for (i, vs) in patches.iter().enumerate() {
-        for &v in vs {
-            patch_of[v as usize] = i;
-        }
-    }
-    // A patch and its rim: the skin whose tears its change can mend.
-    let reach: Vec<Vec<u32>> = patches
-        .iter()
-        .map(|vs| {
-            let mut r: Vec<u32> = vs.iter().copied().chain(vs.iter().flat_map(|&v| model.adj[v as usize].iter().copied())).collect();
-            r.sort_unstable();
-            r.dedup();
-            r
-        })
-        .collect();
     let k = BODY_M / height(model);
     let vcm2: Vec<f64> = crate::owner::vertex_areas(model).iter().map(|a| a * k * k * 1e4).collect();
     let faces = Faces::new(model, rctx.th.stretch);
     let before: Vec<Vec<Flags>> = groups.iter().map(|&(c, _)| measure(model, c, &faces, input)).collect();
     let torn_in: Vec<Vec<bool>> = groups.iter().map(|&(c, m)| crate::owner::torn(model, c, input, m)).collect();
     let mut cur = output.clone();
-    let mut why: Vec<Option<String>> = vec![None; patches.len()];
-    let mut trade: Vec<Option<(f64, String)>> = vec![None; patches.len()];
     let torn_of = |fl: u8| (fl & S_TORN != 0) as u8 as f64;
     let mut dense = vec![0u8; model.tris.len()];
-    for _ in 0..=patches.len() {
-        // (patch, over by, reason) for every patch over its allowance.
+    // Why each vertex put back was put back (an index into `reasons`).
+    let mut reasons: Vec<String> = Vec::new();
+    let mut put_back: Vec<Option<usize>> = vec![None; nv];
+    let mut traded: Vec<PutBack> = Vec::new();
+    let name = |vs: &[u32]| {
+        let mut votes = vec![0usize; rctx.regions.len()];
+        for &v in vs {
+            votes[rctx.vregion[v as usize] as usize] += 1;
+        }
+        let r = (0..votes.len()).max_by_key(|&r| votes[r]).unwrap_or(0);
+        rctx.regions.get(r).map(|x| x.label.clone()).unwrap_or_default()
+    };
+    // A patch over its allowance first loses only the skin that pays for
+    // it (the faces that stretch or tear more, and the rings round them):
+    // a repair of 600 vertices from an arm to the chest went back whole
+    // for 112 cm^2 torn at one end of it (2026-12-11). What is left is
+    // judged again like any patch; after `TRIMS` rounds, or when the skin
+    // that pays is most of the patch, the whole patch goes back.
+    const TRIMS: usize = 4;
+    const RINGS: usize = 2;
+    for round in 0.. {
+        let changed: Vec<bool> = (0..nv).map(|v| input[v] != cur[v]).collect();
+        let patches = crate::owner::areas(model, &changed);
+        if patches.is_empty() {
+            break;
+        }
+        let mut patch_of = vec![usize::MAX; nv];
+        for (i, vs) in patches.iter().enumerate() {
+            for &v in vs {
+                patch_of[v as usize] = i;
+            }
+        }
+        // A patch and its rim: the skin whose tears its change can mend.
+        let reach: Vec<Vec<u32>> = patches
+            .iter()
+            .map(|vs| {
+                let mut r: Vec<u32> = vs.iter().copied().chain(vs.iter().flat_map(|&v| model.adj[v as usize].iter().copied())).collect();
+                r.sort_unstable();
+                r.dedup();
+                r
+            })
+            .collect();
+        // (patch, over by, reason) for every patch over its allowance, and
+        // the faces that pay for it.
         let mut over: Vec<(usize, f64, String)> = Vec::new();
-        trade.iter_mut().for_each(|t| *t = None);
+        let mut paying: Vec<Vec<u32>> = vec![Vec::new(); patches.len()];
+        let mut trade: Vec<Option<(f64, String)>> = vec![None; patches.len()];
         for (g, &(c, m)) in groups.iter().enumerate() {
             let now = measure(model, c, &faces, &cur);
             let torn_now = crate::owner::torn(model, c, &cur, m);
@@ -311,11 +337,18 @@ pub fn guard(model: &Model, groups: &[(&Ctx, bool)], input: &Weights, output: &W
                 }
                 let mut cost = vec![0.0f64; patches.len()];
                 let mut ripped = vec![0.0f64; patches.len()];
+                // Faces of this pose that got worse: (patch, face, torn more).
+                let mut worse_faces: Vec<(usize, u32, bool)> = Vec::new();
                 let patch_at = |f: u32| model.tris[f as usize].iter().map(|&v| patch_of[v as usize]).find(|&pi| pi != usize::MAX);
                 for &(f, fl) in now_p {
                     if let Some(pi) = patch_at(f) {
-                        cost[pi] += faces.cm2[f as usize] * (weight_of(fl) - weight_of(dense[f as usize]));
-                        ripped[pi] += faces.cm2[f as usize] * (torn_of(fl) - torn_of(dense[f as usize]));
+                        let more = weight_of(fl) - weight_of(dense[f as usize]);
+                        let more_torn = torn_of(fl) - torn_of(dense[f as usize]);
+                        cost[pi] += faces.cm2[f as usize] * more;
+                        ripped[pi] += faces.cm2[f as usize] * more_torn;
+                        if more > 0.0 {
+                            worse_faces.push((pi, f, more_torn > 0.0));
+                        }
                     }
                     dense[f as usize] = 0;
                 }
@@ -334,14 +367,12 @@ pub fn guard(model: &Model, groups: &[(&Ctx, bool)], input: &Weights, output: &W
                 let was_torn: f64 = was_p.iter().map(|x| faces.cm2[x.0 as usize] * torn_of(x.1)).sum();
                 let free_torn = torn_slack(&faces, was_torn);
                 for (pi, &cst) in cost.iter().enumerate() {
-                    if why[pi].is_some() {
-                        continue;
-                    }
                     let name = &c.poses[p].name;
                     if ripped[pi] > free_torn {
                         // Ahead of every stretched-skin reason for the patch.
                         let says = format!("{name}: {:.0} cm\u{b2} more torn skin (past {:.1}x)", ripped[pi], rctx.th.stretch);
                         over.push((pi, 1e12 + ripped[pi], says));
+                        paying[pi].extend(worse_faces.iter().filter(|x| x.0 == pi && x.2).map(|x| x.1));
                         continue;
                     }
                     if cst <= free {
@@ -351,6 +382,7 @@ pub fn guard(model: &Model, groups: &[(&Ctx, bool)], input: &Weights, output: &W
                     let says = format!("{name}: {cst:.0} cm\u{b2} more stretched skin, {mended:.0} cm\u{b2} less torn");
                     if cst > free + 0.5 * mended {
                         over.push((pi, cst - free - 0.5 * mended, says));
+                        paying[pi].extend(worse_faces.iter().filter(|x| x.0 == pi).map(|x| x.1));
                     } else if trade[pi].as_ref().is_none_or(|t| cst > t.0) {
                         trade[pi] = Some((cst, says));
                     }
@@ -358,40 +390,76 @@ pub fn guard(model: &Model, groups: &[(&Ctx, bool)], input: &Weights, output: &W
             }
         }
         if over.is_empty() {
+            for (i, vs) in patches.iter().enumerate() {
+                if let Some((_, r)) = &trade[i] {
+                    let part = name(vs);
+                    match traded.iter_mut().find(|b| b.part == part) {
+                        Some(b) => b.verts += vs.len(),
+                        None => traded.push(PutBack { part, why: r.clone(), verts: vs.len() }),
+                    }
+                }
+            }
             break;
         }
         // The reason kept for a patch is the pose it is furthest over in.
         over.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+        let mut why: Vec<Option<usize>> = vec![None; patches.len()];
         for (pi, _, reason) in over {
             if why[pi].is_none() {
-                why[pi] = Some(reason);
+                reasons.push(reason);
+                why[pi] = Some(reasons.len() - 1);
             }
         }
-        for v in 0..nv {
-            if patch_of[v] != usize::MAX && why[patch_of[v]].is_some() {
-                cur[v] = input[v].clone();
+        for (pi, vs) in patches.iter().enumerate() {
+            let Some(reason) = why[pi] else { continue };
+            // The skin that pays, and the rings round it, inside the patch.
+            let mut cut = vec![false; nv];
+            let mut front: Vec<u32> = Vec::new();
+            for &f in &paying[pi] {
+                for &v in &model.tris[f as usize] {
+                    if patch_of[v as usize] == pi && !cut[v as usize] {
+                        cut[v as usize] = true;
+                        front.push(v);
+                    }
+                }
+            }
+            for _ in 0..RINGS {
+                let mut next = Vec::new();
+                for &v in &front {
+                    for &n in &model.adj[v as usize] {
+                        if patch_of[n as usize] == pi && !cut[n as usize] {
+                            cut[n as usize] = true;
+                            next.push(n);
+                        }
+                    }
+                }
+                front = next;
+            }
+            let n_cut = vs.iter().filter(|&&v| cut[v as usize]).count();
+            let whole = round >= TRIMS || n_cut == 0 || 2 * n_cut >= vs.len();
+            for &v in vs {
+                if whole || cut[v as usize] {
+                    cur[v as usize] = input[v as usize].clone();
+                    put_back[v as usize] = Some(reason);
+                }
             }
         }
     }
-    let name = |vs: &[u32]| {
-        let mut votes = vec![0usize; rctx.regions.len()];
-        for &v in vs {
-            votes[rctx.vregion[v as usize] as usize] += 1;
+    // What went back, by part: skin still changed is not "left alone".
+    let gone: Vec<bool> = (0..nv).map(|v| put_back[v].is_some() && cur[v] == input[v]).collect();
+    let mut back: Vec<PutBack> = Vec::new();
+    for vs in crate::owner::areas(model, &gone) {
+        let mut votes: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+        for &v in &vs {
+            if let Some(r) = put_back[v as usize] {
+                *votes.entry(r).or_default() += 1;
+            }
         }
-        let r = (0..votes.len()).max_by_key(|&r| votes[r]).unwrap_or(0);
-        rctx.regions.get(r).map(|x| x.label.clone()).unwrap_or_default()
-    };
-    let (mut back, mut traded): (Vec<PutBack>, Vec<PutBack>) = (Vec::new(), Vec::new());
-    for (i, vs) in patches.iter().enumerate() {
-        let (list, reason) = match (&why[i], &trade[i]) {
-            (Some(r), _) => (&mut back, r),
-            (None, Some((_, r))) => (&mut traded, r),
-            (None, None) => continue,
-        };
-        let part = name(vs);
-        match list.iter_mut().find(|b| b.part == part) {
+        let Some(reason) = votes.into_iter().max_by_key(|x| (x.1, std::cmp::Reverse(x.0))).map(|x| x.0) else { continue };
+        let part = name(&vs);
+        match back.iter_mut().find(|b| b.part == part) {
             Some(b) => b.verts += vs.len(),
-            None => list.push(PutBack { part, why: reason.clone(), verts: vs.len() }),
+            None => back.push(PutBack { part, why: reasons[reason].clone(), verts: vs.len() }),
         }
     }
     Guarded { weights: cur, back, traded }

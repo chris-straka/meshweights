@@ -108,3 +108,67 @@ fn a_repair_that_stretches_no_pose_is_kept_whole() {
         assert!(g.weights == clean.weights, "{fault}: a harmless repair was changed");
     }
 }
+
+/// A patch that tears at one end gives back that end, not the repair at
+/// the other: a repair reaching from an arm to the chest went back whole
+/// for 112 cm^2 torn at one end of it (2026-12-11).
+#[test]
+fn a_patch_that_tears_at_one_end_keeps_the_rest() {
+    // The input: the left elbow with no falloff. The change: the clean
+    // arm (the repair) and, in the same patch, a ring of the upper arm
+    // bound to the hand (the tear).
+    let bad = model("no_elbow_falloff");
+    let clean = model("clean");
+    let ctx = Ctx::new(&bad, &CtxOpts::default());
+    let j = |n: &str| bad.skel.joint_by_name(n).unwrap();
+    let (ua, fa, hand) = (j("DEF-upper_arm.L"), j("DEF-forearm.L"), j("DEF-hand.L"));
+    let (head, tail) = (bad.skel.head[ua], bad.skel.tail[ua]);
+    let len = (tail - head).len();
+    let mut w = bad.weights.clone();
+    let (mut tear, mut mend) = (Vec::new(), Vec::new());
+    for (v, wv) in w.iter_mut().enumerate() {
+        if !bad.weights[v].iter().any(|e| e.0 as usize == ua || e.0 as usize == fa) {
+            continue;
+        }
+        let t = (bad.rest[v] - head).dot((tail - head) / len) / len;
+        let pure = bad.weights[v].iter().any(|e| e.0 as usize == ua && e.1 > 0.9);
+        if (0.35..0.50).contains(&t) && pure {
+            *wv = vec![(hand as u32, 1.0)];
+            tear.push(v);
+        } else if clean.weights[v] != bad.weights[v] {
+            *wv = clean.weights[v].clone();
+            mend.push(v);
+        } else if t >= 0.50 {
+            // Skin between the two, changed by a hair: one patch.
+            let mut vw = bad.weights[v].clone();
+            let top = (0..vw.len()).max_by(|&a, &b| vw[a].1.total_cmp(&vw[b].1)).unwrap();
+            let to = if vw[top].0 as usize == ua { fa as u32 } else { ua as u32 };
+            vw[top].1 -= 0.001;
+            match vw.iter_mut().find(|e| e.0 == to) {
+                Some(e) => e.1 += 0.001,
+                None => vw.push((to, 0.001)),
+            }
+            *wv = vw;
+        }
+    }
+    // The patch the tear lies in, and the repair inside the same patch.
+    let changed: Vec<bool> = (0..bad.nverts()).map(|v| w[v] != bad.weights[v]).collect();
+    let all = owner::areas(&bad, &changed);
+    let patch = all.iter().find(|p| p.contains(&(tear[0] as u32))).expect("the tear's patch");
+    let inside = tear.iter().filter(|v| patch.contains(&(**v as u32))).count();
+    assert_eq!(
+        inside,
+        tear.len(),
+        "the fixture's tear is in more than one patch ({} patches, sizes {:?})",
+        all.len(),
+        all.iter().map(|p| p.len()).collect::<Vec<_>>()
+    );
+    mend.retain(|v| patch.contains(&(*v as u32)));
+    assert!(tear.len() >= 8 && mend.len() >= 8, "the fixture: {} torn, {} mended in one patch", tear.len(), mend.len());
+    let g = shape::guard(&bad, &[(&ctx, false)], &bad.weights, &w);
+    let back = tear.iter().filter(|&&v| g.weights[v] == bad.weights[v]).count();
+    assert_eq!(back, tear.len(), "{back} of {} torn vertices got the input back", tear.len());
+    let kept = mend.iter().filter(|&&v| g.weights[v] == clean.weights[v]).count();
+    assert!(kept * 5 >= mend.len() * 4, "only {kept} of {} repaired vertices were kept", mend.len());
+    assert!(!g.back.is_empty() && g.back.iter().all(|b| b.why.contains("torn skin")), "{:?}", g.back);
+}

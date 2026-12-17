@@ -12,6 +12,7 @@ pub mod closeness;
 pub mod fix;
 pub mod fixtures;
 pub mod font;
+pub mod garment;
 pub mod glb;
 pub mod helpers;
 pub mod math;

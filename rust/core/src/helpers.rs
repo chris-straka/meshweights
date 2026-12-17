@@ -638,6 +638,121 @@ pub fn equivalent<'a>(sk: &Skeleton, w: &'a Weights) -> std::borrow::Cow<'a, Wei
     )
 }
 
+/// The swing the twist measure turns a limb by (60 degrees).
+pub const TWIST_SWING: f64 = std::f64::consts::FRAC_PI_3;
+/// A side whose helper skin trails less than this (cm on a 1.75 m body)
+/// is not one-sided whatever the other side does.
+pub const TWIST_TRAIL_CM: f64 = 1.5;
+
+/// How far the skin a helper holds trails its limb, in cm on a 1.75 m
+/// body: the limb swings `TWIST_SWING` about the axis across the bone and
+/// the helper turns by its share of that, so skin held by the helper with
+/// weight `x` at distance `r` from the swing axis lags by `x * 2r sin((1 -
+/// share) * swing / 2)`; 95 in 100 of that skin lags less. Loose pieces
+/// (a pouch, rags on a separate shell) are left out. The measure, its
+/// swing and its one-sided rule come from a rig check run over the game's
+/// cast on 2026-12-11 (`TWIST_LOPSIDED`).
+pub fn trail_cm(model: &Model, w: &Weights, h: &Helper) -> f64 {
+    let sk = &model.skel;
+    let at = sk.head[h.driver];
+    let bone = (sk.tail[h.driver] - at).normalized();
+    let mut axis = bone.cross(sk.anatomy.up.normalized());
+    if axis.len() < 0.2 {
+        axis = bone.cross(sk.anatomy.forward.normalized());
+    }
+    let axis = axis.normalized();
+    let chord = 2.0 * ((1.0 - h.share) * TWIST_SWING / 2.0).sin();
+    let k = crate::owner::BODY_M / crate::owner::height(model);
+    let mut lags: Vec<f64> = Vec::new();
+    for (v, vw) in w.iter().enumerate() {
+        if model.parts[model.vpart[v] as usize].piece {
+            continue;
+        }
+        let held: f64 = vw.iter().filter(|e| e.0 as usize == h.joint).map(|e| e.1).sum();
+        if held > 0.02 {
+            let x = model.rest[v] - at;
+            let r = (x - axis * x.dot(axis)).len();
+            lags.push(held * r * chord * k * 100.0);
+        }
+    }
+    if lags.is_empty() {
+        return 0.0;
+    }
+    lags.sort_by(f64::total_cmp);
+    lags[((lags.len() - 1) as f64 * 0.95).round() as usize]
+}
+
+/// Whether a left/right pair of trails is one-sided: the larger trails at
+/// least `TWIST_TRAIL_CM`, and the other by less than half of it (and at
+/// least 1 cm less).
+pub fn one_sided(l: f64, r: f64) -> bool {
+    let (hi, lo) = (l.max(r), l.min(r));
+    hi > TWIST_TRAIL_CM && hi - lo > (0.5 * hi).max(1.0)
+}
+
+/// Left/right helper pairs (upper arms, thighs) with their limb word.
+pub fn pairs(sk: &Skeleton) -> Vec<(&'static str, Helper, Helper)> {
+    let mut out = Vec::new();
+    for (role, word) in [("upper_arm", "upper arm"), ("thigh", "thigh")] {
+        let side = |s: &str| {
+            let d = *sk.anatomy.roles.get(&format!("{role}.{s}"))?.first()?;
+            sk.helpers.iter().find(|h| h.driver == d).cloned()
+        };
+        if let (Some(l), Some(r)) = (side("L"), side("R")) {
+            out.push((word, l, r));
+        }
+    }
+    out
+}
+
+/// Each pair's trails (left, right) in cm.
+pub fn trails(model: &Model, w: &Weights) -> Vec<(&'static str, f64, f64)> {
+    pairs(&model.skel).into_iter().map(|(word, l, r)| (word, trail_cm(model, w, &l), trail_cm(model, w, &r))).collect()
+}
+
+/// Twist helpers on both sides: where a pair comes out one-sided, the
+/// side whose helper holds less is re-blended over it by the rule every
+/// candidate uses (`reassign`); the other side keeps what the fix picked
+/// for it. Returns `None` where no pair is one-sided.
+///
+/// A fix picks a candidate per region, so the left upper arm can come out
+/// re-blended and the right one as it was: on 8 of the game's rigs the
+/// fix made helpers one-sided that had been even (2026-12-11).
+pub fn even_twist(model: &Model, w: &Weights) -> Option<Weights> {
+    let sk = &model.skel;
+    let mut sel: Vec<bool> = vec![false; sk.joints.len()];
+    let mut any = false;
+    for (_, l, r) in pairs(sk) {
+        let (tl, tr) = (trail_cm(model, w, &l), trail_cm(model, w, &r));
+        if one_sided(tl, tr) {
+            // The side that trails less: the other keeps what the fix
+            // picked for it.
+            let h = if tl < tr { l } else { r };
+            sel[h.joint] = true;
+            sel[h.driver] = true;
+            any = true;
+        }
+    }
+    if !any {
+        return None;
+    }
+    let rb = reassign(sk, w);
+    // Only skin on the chosen limbs, and none that also leans on another
+    // helper's limb (a crotch vertex on both thighs is re-blended only
+    // when both thighs are chosen).
+    let other: Vec<bool> = (0..sk.joints.len()).map(|j| !sel[j] && sk.helpers.iter().any(|h| j == h.joint || j == h.driver)).collect();
+    let out: Weights = w
+        .iter()
+        .zip(&rb)
+        .map(|(vw, rv)| {
+            let on = vw.iter().any(|e| e.1 > 0.0 && sel[e.0 as usize]);
+            let off = vw.iter().any(|e| e.1 > 0.0 && other[e.0 as usize]);
+            if on && !off { rv.clone() } else { vw.clone() }
+        })
+        .collect();
+    (out != *w).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -765,5 +880,69 @@ mod tests {
             assert!((t - (l + p)).abs() < 1e-12);
             assert!(((h * 0.5 + d) / t - l / (l + p)).abs() < 1e-12);
         }
+    }
+
+    /// Helper weight on one side only, as a fix that re-blends one region
+    /// and leaves the other leaves it.
+    fn one_side_reblended(m: &Model, side: &str) -> Weights {
+        let rb = reassign(&m.skel, &m.weights);
+        let mine: Vec<bool> = (0..m.skel.joints.len()).map(|j| m.skel.names[j].ends_with(&format!(".{side}"))).collect();
+        m.weights
+            .iter()
+            .zip(&rb)
+            .map(
+                |(vw, rv)| {
+                    if rv.iter().any(|e| mine[e.0 as usize] && helper_of(&m.skel, e.0 as usize).is_some()) {
+                        rv.clone()
+                    } else {
+                        vw.clone()
+                    }
+                },
+            )
+            .collect()
+    }
+
+    #[test]
+    fn helper_skin_on_one_side_reads_as_one_sided() {
+        let m = with_helpers();
+        // No helper weight: nothing trails.
+        for (_, l, r) in trails(&m, &m.weights) {
+            assert!(l == 0.0 && r == 0.0, "unweighted helpers trail {l} / {r} cm");
+        }
+        // Both sides by the one rule: even.
+        let both = reassign(&m.skel, &m.weights);
+        for (limb, l, r) in trails(&m, &both) {
+            assert!(l > TWIST_TRAIL_CM && !one_sided(l, r), "{limb}: {l} / {r} cm with both sides re-blended");
+        }
+        // One side only: one-sided.
+        let one = one_side_reblended(&m, "L");
+        let t = trails(&m, &one);
+        assert!(t.iter().all(|&(_, l, r)| one_sided(l, r) && l > r), "left re-blended only reads as {t:?}");
+    }
+
+    #[test]
+    fn a_one_sided_pair_comes_out_even() {
+        let m = with_helpers();
+        let one = one_side_reblended(&m, "R");
+        let even = even_twist(&m, &one).expect("a one-sided pair is left as it is");
+        for (limb, l, r) in trails(&m, &even) {
+            assert!(!one_sided(l, r), "{limb}: {l} / {r} cm after evening");
+        }
+        // Only skin on those limbs changed: the head and the forearms did not.
+        for (v, (a, b)) in one.iter().zip(&even).enumerate() {
+            if a != b {
+                assert!(
+                    a.iter().chain(b).any(|e| owner(&m.skel, e.0 as usize) != e.0 as usize || sk_driver(&m, e.0 as usize)),
+                    "vertex {v} changed off the limbs"
+                );
+            }
+        }
+        // Even already, or no helper weight at all: nothing to do.
+        assert!(even_twist(&m, &reassign(&m.skel, &m.weights)).is_none());
+        assert!(even_twist(&m, &m.weights).is_none());
+    }
+
+    fn sk_driver(m: &Model, j: usize) -> bool {
+        m.skel.helpers.iter().any(|h| h.driver == j)
     }
 }

@@ -297,6 +297,243 @@ head bone alone would put it. The line was set by eye on 60 degree
 turns: a chin 2.3 cm behind reads as a head turning, one 7.6 cm behind as
 a jaw left on the neck.
 
+## Clothed bodies: today's cast and the overfitting check (2026-12-11)
+
+The lines above were set on bodies in body suits: hand-made rigs, the ten
+generated cast rigs of 2026-11 and five generated characters on
+2026-12-09. The game's cast today is clothed in one shell (robes, tunic
+skirts, tabards, coats, wide sleeves, shoulder capes), each generated
+whole and rigged by the generator's own humanoid rig, then put through
+`fix`. Is the tool fitted to its old benchmark?
+
+**The set.** 38 cast rigs as generated, before any repair
+(`bench/cast_today.py`; files and names stay outside the repo). Split by
+date against the last change to the algorithm before this work (16d468f,
+2026-12-10): 26 existed before it (**tuning**: the fix and its lines could
+have been set with them in view), 9 were generated after it
+(**held-out**), 3 in the 45 minutes between are reported apart. The split
+is by file date; which rigs were actually looked at during tuning is not
+recorded anywhere. Each rig is checked raw, fixed exactly as the game's
+build does it (`weights fix --poses poses/humanoid_game.ron`, no clips),
+and checked again, on the hero's six clips (walk, run, attack, dodge,
+hit, death) and on the game's poses.
+
+**What the checker said before this work, and what the pictures said.**
+
+| set | n | clips tears %, raw → fixed | poses tears %, raw → fixed |
+|---|---|---|---|
+| tuning | 26 | 6.80 → 6.11 | 10.42 → 9.12 |
+| held-out | 9 | 10.72 → 9.29 | 13.13 → 11.12 |
+
+Every one of 36 rigs was then shot raw and fixed in the game, at the game
+camera in the game's lighting, standing, walking, kneeling, sitting,
+pointing, arms out and lying. Raw, they look right: no rig shows a tear
+at that distance in those poses, except one robe whose sleeve spreads
+into a wing when it points. Fixed, 35 are indistinguishable from raw, and
+that one robe is worse (spikes out of the hem when it kneels and sits).
+A headline of 4 to 33% torn against pictures with nothing torn is a
+checker that is wrong, and close-ups of its largest findings showed what
+it was calling torn: cloth.
+
+**Findings.**
+
+1. *The fix's gain was not fitted to particular rigs.* It cut tears by
+   10% (clips) and 12% (poses) on the tuning set and by 13% and 15% on
+   the held-out set. The gain is as small on rigs it could have been tuned on as on
+   rigs it never saw.
+2. *The checker was fitted to a kind of body.* Its rules say which bone a
+   piece of skin may follow, and they were drawn on bodies without loose
+   clothing. On a clothed body most of what failed was cloth doing what
+   cloth does: a skirt blending both thighs ("wrong bone"), a coat tail
+   hanging from the hips ("not following"), a robe over legs the rig left
+   without weight ("bleed" against bones that move nothing), and on
+   nearly every rig the flank under the armpit, which lies nearest the
+   hanging arm's bone and is held by the chest ("upper arm not
+   following").
+3. *The fix believed the checker.* On one robe it bound the hem to leg
+   bones the rig had left unused; torn skin in the clips went from
+   516 to 19,487 cm² while the fix reported an improvement, because the
+   build gives it the poses only and it judged itself by rules that were
+   wrong there. Across the tuning set the old fix left *more* torn skin
+   than it found (243 → 835 cm² a rig in the clips).
+4. *The held-out set is now used.* Three of its nine rigs were looked at
+   closely (reports and close-ups) while the rules below were designed,
+   and all nine were scored several times. The table below gives the six
+   that were only scored on their own line. The next change needs a
+   fresh held-out set: the next characters generated, frozen before
+   anyone looks at them.
+
+**What changed in the checker** (each with a mannequin test that fails
+without it; no existing line was moved):
+
+- *Bones a rig leaves unused are not part of the body* (`dead_joints`):
+  an unweighted chain with no weighted joint below it is not a region,
+  not a bone skin can be "nearer" to, and not a bone a repair may bind
+  to. Trunk weight on skin that hangs beside a limb the trunk is an
+  ancestor of is not bleed.
+- *Cloth round the legs* (`garment.rs`): 200 level cuts between ankles
+  and hips; a closed cut that goes round both legs and is at least 1.5
+  times as large as the two leg tubes below it is cloth, and so is a cut
+  that goes round neither leg beside them (a coat tail, a tabard).
+  Measured on the cast: trunks and trousers 1.0 to 1.3 times the legs, a
+  tunic 1.87, coats 1.7 to 3, robes 5 and more. Cloth may blend both
+  thighs and the hips and hang from the hips. It is judged by what it
+  can do wrong: the leg coming through it (cloth nearer the posed leg
+  bone than 0.6 of that leg's radius and at least 2 cm under its skin
+  fails as `not_following`, "cloth over the ...") and its own stretch
+  and tearing.
+- *Skin beside a limb is not skin round it* (`behind_skin`): skin in a
+  limb's region with other skin between it and the limb's bone (the
+  flank beside a hanging arm) is not judged as that limb's skin held
+  back. Where arm and trunk are one fused surface nothing lies between,
+  and the finding stands.
+
+**What changed in the fix.**
+
+- It binds nothing to an unused bone, every bone that carried skin in
+  the input still carries some (one the repair emptied gets its own
+  share back where it held most), and a result that reads as a different
+  body (a limb or the head on another bone, legs where the input had
+  none, a bone moved from the spine into the tail) is not returned. A
+  chain such as the spine may take in a bone that had no role. The first
+  forms of these rules were too blunt or too loose: they cost two of the
+  seven older bodies their repair, and then let a creature's result read
+  as another body (3% torn by the fix's own check, 11% read back); the
+  regression run caught both.
+- The posed-surface guard put a whole patch back for the worst corner of
+  it: a repair of 600 vertices from an arm to the chest went back for
+  112 cm² torn at one end, and 12 of the 38 rigs lost a repair that way.
+  A patch over its allowance now gives back the skin that pays (the faces
+  that stretch or tear more, two rings round them) and is judged again by
+  the same rule; after four rounds, or if most of it pays, it goes back
+  whole. What is kept has passed the same test as before.
+
+**Numbers with the corrected checker** (means per rig; "old fix" is the
+fix before this work, its outputs read by the same checker; torn and
+stretched are the posed skin, cm² on a 1.75 m body):
+
+| set | n | measure | raw | old fix | new fix | cut, old fix | cut, new fix | new fix: rigs better / same / worse than raw |
+|---|---|---|---|---|---|---|---|---|
+| tuning | 26 | clips tears % | 3.78 | 3.64 | 3.23 | 4% | 15% | 16 / 7 / 3 |
+| tuning | 26 | poses tears % | 3.74 | 3.41 | 2.44 | 9% | 35% | 24 / 2 / 0 |
+| tuning | 26 | clips torn cm² | 243 | 835 | 44 | −244% | 82% | 10 / 14 / 2 |
+| tuning | 26 | poses torn cm² | 130 | 625 | 44 | −379% | 66% | 13 / 10 / 3 |
+| tuning | 26 | clips stretched cm² | 3,570 | 4,380 | 3,309 | −23% | 7% | 12 / 5 / 9 |
+| tuning | 26 | poses stretched cm² | 1,626 | 2,467 | 1,421 | −52% | 13% | 16 / 5 / 5 |
+| held-out | 9 | clips tears % | 6.20 | 5.24 | 4.78 | 16% | 23% | 8 / 0 / 1 |
+| held-out | 9 | poses tears % | 7.67 | 6.15 | 5.30 | 20% | 31% | 9 / 0 / 0 |
+| held-out | 9 | clips torn cm² | 4,906 | 2,907 | 2,610 | 41% | 47% | 6 / 3 / 0 |
+| held-out | 9 | poses torn cm² | 2,459 | 1,576 | 1,465 | 36% | 40% | 5 / 3 / 1 |
+| held-out | 9 | clips stretched cm² | 12,846 | 9,835 | 8,732 | 23% | 32% | 6 / 1 / 2 |
+| held-out | 9 | poses stretched cm² | 7,481 | 5,864 | 5,366 | 22% | 28% | 5 / 0 / 4 |
+| held-out, only scored | 6 | clips tears % | 4.81 | 4.25 | 3.93 | 12% | 18% | 5 / 0 / 1 |
+| held-out, only scored | 6 | poses tears % | 7.24 | 5.87 | 5.11 | 19% | 29% | 6 / 0 / 0 |
+| held-out, only scored | 6 | clips torn cm² | 1,990 | 1,924 | 1,131 | 3% | 43% | 3 / 3 / 0 |
+| held-out, only scored | 6 | poses torn cm² | 1,140 | 1,045 | 658 | 8% | 42% | 2 / 3 / 1 |
+| held-out, only scored | 6 | clips stretched cm² | 6,140 | 6,180 | 5,103 | −1% | 17% | 3 / 1 / 2 |
+| held-out, only scored | 6 | poses stretched cm² | 4,003 | 3,856 | 3,134 | 4% | 22% | 2 / 0 / 4 |
+| between | 3 | clips tears % | 3.38 | 3.09 | 3.00 | 9% | 11% | 3 / 0 / 0 |
+| between | 3 | poses tears % | 3.26 | 2.74 | 2.54 | 16% | 22% | 3 / 0 / 0 |
+| between | 3 | clips torn cm² | 326 | 325 | 325 | 0% | 0% | 1 / 2 / 0 |
+| between | 3 | poses torn cm² | 163 | 162 | 162 | 1% | 1% | 1 / 2 / 0 |
+| between | 3 | clips stretched cm² | 3,362 | 3,641 | 4,149 | −8% | −23% | 0 / 1 / 2 |
+| between | 3 | poses stretched cm² | 1,329 | 1,406 | 1,477 | −6% | −11% | 0 / 0 / 3 |
+| all | 38 | clips tears % | 4.33 | 3.97 | 3.58 | 8% | 17% | 27 / 7 / 4 |
+| all | 38 | poses tears % | 4.63 | 4.01 | 3.13 | 13% | 32% | 36 / 2 / 0 |
+| all | 38 | clips torn cm² | 1,354 | 1,286 | 674 | 5% | 50% | 17 / 19 / 2 |
+| all | 38 | poses torn cm² | 684 | 814 | 390 | −19% | 43% | 19 / 15 / 4 |
+| all | 38 | clips stretched cm² | 5,751 | 5,614 | 4,660 | 2% | 19% | 18 / 7 / 13 |
+| all | 38 | poses stretched cm² | 2,989 | 3,188 | 2,360 | −7% | 21% | 21 / 5 / 12 |
+
+What the numbers say:
+
+- *The raw rigs.* The corrected checker reads the same raw rigs at 3.78%
+  (tuning) and 6.20% (held-out) torn in the clips where the old one read
+  6.80% and 10.72%: over 40% of the old headline on this cast was cloth
+  and flank.
+- *The old fix* cut tears by 4% and 9% (tuning, clips and poses) and by
+  16% and 20% (held-out), and left the skin itself worse on the tuning
+  set (torn 243 → 835 cm² a rig in the clips). Summed over the 38 rigs,
+  the area in failing findings in the clips did not move: 67,236 →
+  67,748 cm².
+- *The new fix* cuts tears by 15% and 35% (tuning) and by 23% and 31%
+  (held-out; 18% and 29% on the six only scored), and torn skin in the
+  clips by 82% and 47%. Failing area in the clips: 67,236 → 57,343 cm²
+  (−15%). On the poses the gain is the same size on rigs it never saw
+  as on the tuning set; in the clips it is somewhat smaller on the six
+  held-out rigs nobody looked at (18% against 15% to 23% elsewhere), so
+  some of it may be fitted to what was looked at.
+- *Per rig.* On the poses, which the build gives the fix, no rig has
+  more tears than raw (36 better, 2 the same). On the clips, which it
+  does not, 4 of 38 have more (by 0.02 to 1.4 points), and a few have a
+  little more torn skin (in the clips one rig 0 → 24 cm² and one 38 →
+  42; on the poses three rigs 3 to 9 cm² more). Given the clips as well (`--motion`, `--motion-clips`),
+  no rig has more tears than raw in either group: clips tears fall 19%
+  and torn skin in the clips 58% (poses tears 26% instead of 32%: more
+  is refused; two rigs keep 6 to 9 cm² more torn skin), for about 1.5
+  times the run time. The build should pass them.
+- *In the game.* The six rigs with the largest changes were shot again
+  with the new fix. The robe the old fix damaged kneels and sits as it
+  does raw (no spikes); its sleeve still spreads into a wing when it
+  points, as it does raw. One wizard's wide sleeve, a flat panel raw
+  and with the old fix when the arm points or is held out, hangs from
+  the arm like cloth with the new fix. The others cannot be told from
+  raw at the game camera in the cast's own poses. The measured gains are in the hero's
+  clips (run, dodge, death), which push a rig much further than standing,
+  walking, kneeling and pointing do.
+
+**Twist helpers made one-sided by the fix.** A rig check run over the
+cast the same day (outside this repo) found left and right twist helpers
+holding skin on one side only, so that one shoulder or hip turns
+differently from the other, and `fix` adding it to rigs that had none.
+On this set it is all the fix: every raw rig comes with its helpers
+unweighted (0 of 73 pairs one-sided), and the fix weights them region by
+region, so the left arm can come out re-blended and the right one not.
+One-sided pairs (trail of the larger side over 1.5 cm, the other under
+half of it): old fix 13 of 74, the fix before the twist rule 12 of 73,
+the new fix 7 of 73, and the rigs the game ships today 16 of 72.
+Re-blending *both* sides of a one-sided pair (tried first) got it to 5 but
+overrode the band each side had picked and cost 7% more torn skin across
+the set; re-blending only the side that holds less costs nothing measurable
+(on the 13 rigs it touches, tears 58.7 → 56.8 summed in the clips and
+59.4 → 58.1 on the poses, torn skin within 1.4%). The 7 left are pairs
+where the guards gave the re-blend back. How much a one-sided pair shows
+was not measured here: the rig check's own before/after pictures show
+little at the game's distance, and its largest case is rags on a helper.
+
+What is still flagged after the new fix (clips, all 38 rigs, share of
+the failing area):
+
+| finding | share | rigs | what it is |
+|---|---|---|---|
+| `not_following`, cloth over the shin | 16% | 15 | a long coat or robe when the character kneels or falls: the shins fold up through the back of it. Real, and not something weights alone can settle (the cloth has no bones). |
+| `wrong_bone`, forearm | 10% | 5 | ragged or wide sleeves that touch the thigh and move with it. |
+| `wrong_bone`, thigh | 10% | 24 | the inner thigh moving with the other thigh: the legs are one surface at the crotch. |
+| `volume`, thigh / upper arm / forearm | 22% | 26 / 16 / 10 | the limb collapsing in deep bends; on the arms partly sleeves and shoulder capes. |
+| `stretch`, forearm | 5% | 3 | wizard sleeves. |
+| `not_following`, upper arm | 3% | 12 | the armpit proper (raw: 76 findings on 33 rigs before the flank rule, 26 on 15 with it). |
+
+Limits of this run:
+
+- The cloth rules cover the legs. Sleeves and capes are still judged as
+  arm skin.
+- The six clips are the hero's combat clips. What the cast plays (stand,
+  walk, kneel, sit, point, lie) was looked at in pictures, not measured.
+- The older corpus on the benchmark worker (`cast_01`..`cast_10`,
+  `bench/held_out.json`) was not rerun. The seven older auto-rigged
+  bodies on this machine were: six of the
+  seven come out the same as with the old fix or better (one human body
+  10.7% → 0% torn on the poses, one 0.26% → 0%). One creature (five
+  bones) is now left unchanged at 9.7%: the old fix's result for it
+  (4.0%) reads as another body, its spine's last bone in the tail, so
+  that number was measured on other poses.
+- One mannequin golden changed (`mannequin_noise`, method `geodesic`):
+  the mannequin's own flank had read as its upper arms not following,
+  which sent a valid repair of the speckle there back; the result now
+  passes (failing findings 4 → 0, exit 1 → 0). Re-recorded on macOS
+  arm64; the Linux file and `all.txt` still hold the old hashes for that
+  one case until it is recorded there.
+
 ## Known limits
 
 - The Blender Studio rigs on the shelf are film rigs: their deform bones
