@@ -109,12 +109,21 @@ creatures, but the creature gate is **FAIL** on its last real run
 claims. Raw pre-`fix` inputs (`creature_calib.py --require-raw`) and the
 opt-in `--gait` clips exist. A softer default range of motion and an
 easier planted case were tried on 2026-11-22..24, tuned on held-out
-failures and never measured; both were undone on 2026-11-25. Next:
+failures and never measured; both were undone on 2026-11-25.
+
+2026-12-19: the checker's own creature misreads were fixed first
+(`docs/rig-score.md`, "Creature anatomy fixes"): facing from the feet's
+toes, an appendage's bone tail as its far reach, and a tail root blending
+the trunk. Dev artist median tears 4.96% -> 4.02% on poses and 8.54% ->
+6.27% on clips; the held-out artist set (scored once) fell 2.06% -> 1.50%
+and 2.19% -> 1.00%, none worse. Next:
 
 1. **Creature range of motion:** derive any change from the dev set (12
    dev artist animals, 5 bench creatures) and show it on a real
    run before it replaces the ±45° default; the held-out sets score it
-   once.
+   once. Still open: the 12 held-out artist animals' poses (median 1.50%)
+   now sit below the 3 held-out generated creatures (median 3.67%), but
+   the dev generated creatures are pre-fixed.
 2. **Raw pre-`fix` generated creatures:** run `creature_calib.py
    --require-raw` on un-fixed auto-rigged creatures so `fix` makes visible
    claims.
