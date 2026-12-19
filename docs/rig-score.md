@@ -224,6 +224,50 @@ tears most. Tests pin each (`creature_clips.rs`
 `deep_55_to_107_bone_creatures_keep_the_full_45_degree_generic_rom`,
 `tests/blind.rs` `planted_swap_is_one_role_pair_at_its_worst_tearing_frame`).
 
+#### Creature anatomy fixes (2026-12-19)
+
+Three anatomy reads on hand-made creature rigs were wrong, and the
+checker flagged the rigs for it. Each was derived from the 12 dev artist
+animals and scored once on the 12 held-out artist animals and the 3
+held-out generated creatures (`weights check --json`, no clip transfer):
+
+1. **Facing came from the last leg segment** (`anatomy.rs`), which on the
+   rat, bat and dragon ends backward along the heel, so the neck read as a
+   tail and the poses bent the wrong way. The feet's own low leaves now
+   decide (falling back to the last segment when they disagree).
+2. **An appendage reached only to its joints' heads**, so a head bone
+   pointing forward with no forward child did not reach: the spider's
+   thorax+head read as a tail and its abdomen as the head. A bone's tail
+   now counts as its far end.
+3. **A tail root blending the trunk read as the wrong bone** (`owner.rs`):
+   the pug's tail root (`Back`) on its `Hips` bone and the horse's rump on
+   the tail root were flagged. The tail's first bone now blends a torso or
+   head bone, like the neck; tail skin on a leg is still flagged.
+
+Dev artist animals, before -> after (`weights check`, tears %):
+
+| animal | poses | clips |
+|---|---:|---:|
+| pug | 11.01 -> 4.19 | 7.91 -> 7.82 |
+| rat | 14.21 -> 14.48 | 20.39 -> 14.59 |
+| spider | 28.09 -> 16.68 | 16.75 -> 13.27 |
+| horse | 3.57 -> 3.57 | 9.17 -> 4.72 |
+| cow | 3.85 -> 3.85 | 10.48 -> 9.05 |
+| **median (12)** | **4.96 -> 4.02** | **8.54 -> 6.27** |
+
+Held-out artist animals (scored once, 12): median poses 2.06 -> 1.50,
+clips 2.19 -> 1.00. `whale` poses 6.99 -> 1.90, `shark_dense` 10.16 -> 3.52
+(clips 6.34 -> 2.01), `m2m_snake` 1.49 -> 0.00, `m2m_trex` clips 6.62 ->
+5.99, `eagle` 1.12 -> 0.95; none worse. Held-out generated creatures:
+`creature_03` poses 0.42 -> 0.40; `creature_01` 6.12, `creature_02` 4.37
+unchanged. What is left on the artists is their own weight faults
+(`limb_through` on clips does not count in tears) and the many-legged
+rigs' leg-to-leg weights (the spider still reads 16.7% on poses).
+
+The creature calibration gate (`creature_calib.py --score`) still needs
+raw pre-`fix` generated creatures for visible claims; the five dev bench
+creatures on this machine are already fixed.
+
 #### Creature anatomy and gait clips
 
 - **Structural creature anatomy (`anatomy.rs`):** Unpaired midline drooping chains (`DEF-tail.*`) are pruned before leg selection so heavy low tails never evict hind legs; quadruped anterior ribcage segments stay in `spine*`/`Torso` while `neck` and `head` separate cleanly even when neck mass exceeds skull mass; level-spine winged bipeds classify as `Legged` instead of `Humanoid`; structural roles cover `wing*.L/R`, `fin*.L/R`, `jaw`, and radial `limbK*` tentacles.
