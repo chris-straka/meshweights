@@ -342,8 +342,35 @@ pub fn analyze(sk: &Skeleton, rest: &[Vec3], weights: &Weights) -> Anatomy {
             eprintln!("  leg root {} mass {} chain {:?}", nm(l.root), l.mass, l.chain.iter().map(|&j| nm(j)).collect::<Vec<_>>());
         }
     }
-    // Prune unpaired midline appendages (drooping tails, snouts, cloaks)
-    // before leg count selection so a heavy midline tail never evicts a leg.
+    // Facing: toes point forward. A foot's leaf bones (a foot, toes, a paw)
+    // point along the ground; the leg's last segment points wherever the
+    // shin happens to end (on the rat, bat and dragon it ends backward along
+    // the heel). Sum the horizontal direction of every low leaf under each
+    // kept leg, weighted by its own length, and keep it only when they
+    // agree (a rig whose feet point nowhere leaves the mesh to decide).
+    let facing_from_feet = |leg_list: &[Leg]| -> Option<Vec3> {
+        // The low leaves of every kept leg: the foot chain's own leaves
+        // plus any separate foot bone hanging off the root (a Quaternius
+        // paw, a hoof under an IK bone), matched by where they stand.
+        let mut fsum = Vec3::ZERO;
+        let mut wsum = 0.0;
+        for l in leg_list {
+            for &j in low.iter().filter(|&&j| horiz(low_end(j) - l.foot_pos) < 0.08 * h) {
+                let d = sk.tail[j] - sk.head[j];
+                let flat = v3(d.x, 0.0, d.z);
+                if flat.len() > 1e-9 {
+                    fsum += flat.normalized() * flat.len();
+                    wsum += flat.len();
+                }
+            }
+        }
+        if wsum > 0.0 && fsum.len() / wsum > 0.6 {
+            let f = fsum.normalized();
+            Some(if f.x.abs() > f.z.abs() { v3(f.x.signum(), 0.0, 0.0) } else { v3(0.0, 0.0, f.z.signum()) })
+        } else {
+            None
+        }
+    };
     let snap_forward = |leg_list: &[Leg]| -> Option<Vec3> {
         let mut fsum = Vec3::ZERO;
         for l in leg_list {
@@ -372,7 +399,7 @@ pub fn analyze(sk: &Skeleton, rest: &[Vec3], weights: &Weights) -> Anatomy {
         coords[coords.len() / 2]
     };
     if legs.len() >= 3 {
-        let prov_fwd = snap_forward(&legs).unwrap_or_else(|| {
+        let prov_fwd = facing_from_feet(&legs).or_else(|| snap_forward(&legs)).unwrap_or_else(|| {
             let score_axis = |cand_fwd: Vec3| -> (usize, usize) {
                 let cand_left = up.cross(cand_fwd).normalized();
                 let mid = median_coord(cand_left);
@@ -442,9 +469,19 @@ pub fn analyze(sk: &Skeleton, rest: &[Vec3], weights: &Weights) -> Anatomy {
     if legs.len() > 4 && legs.len() % 2 == 1 {
         legs.pop();
     }
-    // ---- facing from the toes (last bone of a leg, mostly level).
-    if let Some(f) = snap_forward(&legs) {
+    // ---- facing from the toes: the feet's own leaves when they agree,
+    // else the last leg segment (see `facing_from_feet`).
+    if let Some(f) = facing_from_feet(&legs).or_else(|| snap_forward(&legs)) {
         a.forward = f;
+    }
+    if std::env::var_os("WF_DEBUG_ANATOMY").is_some() {
+        let nm = |j: usize| sk.names[j].clone();
+        eprintln!(
+            "  kept {} legs: {:?}; forward {:?}",
+            legs.len(),
+            legs.iter().map(|l| nm(l.root)).collect::<Vec<_>>(),
+            (a.forward.x, a.forward.y, a.forward.z)
+        );
     }
     let left = up.cross(a.forward).normalized();
     let side_of = |p: Vec3, c: Vec3| if (p - c).dot(left) >= 0.0 { "L" } else { "R" };
@@ -735,7 +772,10 @@ fn assign_creature_appendages(
             .collect()
     };
     let reach_from = |base: usize, r: usize, dir: Vec3| -> f64 {
-        t.descendants(r).iter().map(|&j| (t.head(j) - t.head(base)).dot(dir)).fold(0.0f64, f64::max)
+        // A bone's tail counts as its far end: a head whose own length
+        // points forward reaches forward even when it has no forward child
+        // (the spider's Head, the trex's Head pointing away from its Hips).
+        t.descendants(r).iter().flat_map(|&j| [t.head(j), t.sk.tail[j]]).map(|p| (p - t.head(base)).dot(dir)).fold(0.0f64, f64::max)
     };
     if let Some(nk) = off(ch, &used)
         .into_iter()
@@ -1239,5 +1279,38 @@ mod tests {
         assert_eq!(real_of("shin.R").unwrap(), ["DEF-shin.R"]);
         assert_eq!(real_of("head").unwrap(), ["DEF-head"]);
         assert!(a.roles.keys().all(|k| !k.starts_with("fingers")), "{:?}", a.roles.keys());
+    }
+
+    #[test]
+    fn facing_comes_from_the_toes_not_the_last_shin_segment() {
+        // The rat, bat and dragon end each leg at a heel whose last segment
+        // points backward (knee ahead of the ankle): the facing read from it
+        // is reversed, so the neck reads as a tail and the poses bend the
+        // wrong way. The feet's own leaves point forward and outvote it.
+        // Set the ankles behind the knees while the toes point forward.
+        let mut f = fixtures::build("clean");
+        for b in f.bones.iter_mut() {
+            if b.name.contains("DEF-foot.") {
+                let (x, y) = (b.head.x, b.head.y);
+                b.head = v3(x, y, -0.06);
+                b.tail = v3(x, 0.03, 0.15);
+            }
+        }
+        let m = model(&f);
+        let a = &m.skel.anatomy;
+        assert_eq!(a.body, Body::Humanoid, "{:?}", a.notes);
+        assert!(a.forward.z > 0.0, "toes point forward, so the facing does: {:?}", a.forward);
+
+        // Turn the toes backward too: the facing follows them.
+        let mut g = fixtures::build("clean");
+        for b in g.bones.iter_mut() {
+            if b.name.contains("DEF-foot.") {
+                let (x, y) = (b.head.x, b.head.y);
+                b.head = v3(x, y, 0.06);
+                b.tail = v3(x, 0.03, -0.15);
+            }
+        }
+        let a2 = &model(&g).skel.anatomy;
+        assert!(a2.forward.z < 0.0, "toes point back, so the facing does: {:?}", a2.forward);
     }
 }
