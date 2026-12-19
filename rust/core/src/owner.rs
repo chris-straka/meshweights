@@ -942,12 +942,19 @@ pub fn own_bones(model: &Model, ctx: &Ctx, w: &Weights) -> (Vec<usize>, Vec<Grou
             // the two legs and the trunk it hangs from: no one of them is
             // its bone. What a blend does to it shows in the posed skin.
             let leg = |g: &Group| matches!(g, Group::Limb(n) if n.starts_with("leg."));
+            // A tail's root grows from the hips: its root blends the trunk
+            // it sits on (the pug's tail root on the hips, the horse's rump
+            // on the tail root). Skin further down the tail, or a leg's
+            // skin following the tail, is still wrong.
+            let tail_root = |j: usize| anat.roles.get("tail*").and_then(|js| js.first()).is_some_and(|&t| t == j);
             let ok = bo == r
                 || gb == *gr
                 || (core(&gb) && core(gr))
                 || (core(gr) && proximal[bo] && same_side)
                 || (core(&gb) && proximal[r])
                 || (core(&gb) && hops.from(r)[bo] <= 1)
+                || (tail_root(bo) && core(gr))
+                || (tail_root(r) && core(&gb))
                 || (cloth[v] && (leg(&gb) || core(&gb)));
             if ok {
                 home.push((b, x));

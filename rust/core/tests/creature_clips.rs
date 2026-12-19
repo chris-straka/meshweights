@@ -818,3 +818,80 @@ fn deep_55_to_107_bone_creatures_keep_the_full_45_degree_generic_rom() {
     }
     assert!(per_bone_45.len() >= 60, "only {} of 74 serpent bones get ±45° poses", per_bone_45.len());
 }
+
+/// A tail root blended into a trunk bone two hops away is a blend, not a
+/// wrong bone: the pug's tail root ("Back") half on its "Hips" bone, the
+/// horse's rump half on the tail root, both children of the body bone
+/// (2026-12-19). Tail skin following a leg is still wrong.
+#[test]
+fn tail_root_blending_the_trunk_is_not_wrong_bone_but_a_leg_on_it_is() {
+    let build = |blend: bool, on_leg: bool| -> Fixture {
+        let mut f = quadruped_fixture("qt_", false);
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        // A torso bone beside the tail root under the body (the pug's
+        // "Hips" and "Back" both hang off "Body"), so the tail root's skin
+        // can blend a torso bone two hops away.
+        let pelvis = f.bones.len();
+        f.bones.push(Bone { name: leak("qt_pelvis".into()), parent: Some(0), head: v3(0.0, 0.74, -0.20), tail: v3(0.0, 0.74, -0.05) });
+        let pelvis = pelvis as u32;
+        let tail = f.bones.iter().position(|b| b.name.ends_with("tail")).unwrap() as u32;
+        let back_upper = f.bones.iter().position(|b| b.name.ends_with("back_upper_l")).unwrap() as u32;
+        // Give the pelvis bone a few vertices of its own so it is a body
+        // joint of the trunck (not an unused helper).
+        let base_tail: Vec<usize> =
+            f.body_w.iter().enumerate().filter(|(_, vw)| vw.iter().any(|&(j, w)| j == tail && w > 0.5)).map(|(i, _)| i).collect();
+        assert!(!base_tail.is_empty());
+        for (n, &vi) in base_tail.iter().enumerate() {
+            let vw = &mut f.body_w[vi];
+            if blend && n % 2 == 0 {
+                for (j, w) in vw.iter_mut() {
+                    if *j == tail {
+                        *w = 0.6;
+                    }
+                }
+                vw.push((pelvis, 0.4));
+            }
+            if on_leg && n % 2 == 0 {
+                for (j, w) in vw.iter_mut() {
+                    if *j == tail {
+                        *j = back_upper;
+                        *w = 0.7;
+                    }
+                }
+                vw.push((tail, 0.3));
+            }
+        }
+        if !blend && !on_leg {
+            // Baseline: a few tail vertices carry the pelvis bone so it is a
+            // weighted trunk joint in every build.
+            for &vi in base_tail.iter().step_by(2) {
+                let vw = &mut f.body_w[vi];
+                for (j, w) in vw.iter_mut() {
+                    if *j == tail {
+                        *w = 0.7;
+                    }
+                }
+                vw.push((pelvis, 0.3));
+            }
+        }
+        f
+    };
+    let check = |f: Fixture| -> Vec<String> {
+        let m = Model::from_glb(to_glb(&f)).unwrap();
+        let ctx = weightforge_core::metrics::Ctx::new(&m, &CtxOpts { clips: false, ..Default::default() });
+        let roles: Vec<String> = m.skel.anatomy.roles.keys().cloned().collect();
+        assert!(roles.iter().any(|r| r == "tail*"), "no tail role: {roles:?}");
+        owner::section(&m, &ctx, &m.weights, false)
+            .findings
+            .into_iter()
+            .filter(|f| f.kind == "wrong_bone" && f.severity == "fail")
+            .map(|f| format!("{}: {}", f.part, f.detail))
+            .collect()
+    };
+    let base = check(build(false, false));
+    assert!(base.is_empty(), "a tail root partly on a trunk bone reads as wrong bone: {base:?}");
+    let blend = check(build(true, false));
+    assert!(blend.is_empty(), "a tail root half on a trunk bone reads as wrong bone: {blend:?}");
+    let leg = check(build(false, true));
+    assert!(leg.iter().any(|s| s.contains("moves with the left thigh")), "tail skin on the back leg reads as {leg:?}");
+}
