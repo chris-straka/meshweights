@@ -210,6 +210,15 @@ artist animals and the 5 bench creatures), then run once on
 the held-out sets. A change whose design came from a held-out failure has
 to be re-derived on the dev set before its held-out run counts.
 
+A third set was frozen on 2026-12-19 for the clothed cast
+(`meshweights-12`): 16 raw (pre-`fix`) clothed humanoid rigs,
+`cast_01`..`cast_16` (`bench/cast_held_out.json`: id, kind, sha256 only).
+They were picked by file identity and vertex count against the 38-rig
+2026-12-11 manifest, before any `check` was run on them, so the set has no
+score history. `bench/cast_today.py` runs them as `"set": "held_out"`.
+The files are the fleet data set `meshweights-cast-heldout`, outside the
+repo; score once.
+
 2026-11-25: the 11-22..24 changes that were tuned on held-out failures
 were undone: the softened creature range of motion (18° single bends,
 26° chain spreads, unposed eye/horn/ear/claw/feather and small leaf

@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "frozen_at": "2026-12-19",
+  "dataset": "meshweights-cast-heldout",
+  "note": "Frozen held-out set of raw (pre-fix) clothed humanoid cast rigs for meshweights-12/13: 16 rigs, none scored in the 2026-12-11 cast manifest and each a distinct mesh from that character's scored version. Files stay outside the repo (fleet data set `meshweights-cast-heldout`; env MESHWEIGHTS_CAST_HELDOUT or FLEET_DATA_MESHWEIGHTS_CAST_HELDOUT). Used by bench/cast_today.py as set held_out.",
+  "rigs": [
+    {
+      "id": "cast_01",
+      "kind": "humanoid",
+      "sha256": "adad573f79652953481e95fa713941b4c61a5abebab6811d33cc15186098cc28"
+    },
+    {
+      "id": "cast_02",
+      "kind": "humanoid",
+      "sha256": "0f2411f6ad31ebc622fec77e540803002d8c4f0ee31bde424f0743ad9e1a4973"
+    },
+    {
+      "id": "cast_03",
+      "kind": "humanoid",
+      "sha256": "08add72e9c00c3e037bfe88c1fb850348d6a6eb1771d2b4c289b41df3d4f9dfc"
+    },
+    {
+      "id": "cast_04",
+      "kind": "humanoid",
+      "sha256": "168bc342867985bedc91a48fbd6af72f0b8334eacb13e0f1eb089c944f73614b"
+    },
+    {
+      "id": "cast_05",
+      "kind": "humanoid",
+      "sha256": "12e6166a3cd62915a1785e394f889fceab66d9ec8b8f659ff2ef1999ed208e72"
+    },
+    {
+      "id": "cast_06",
+      "kind": "humanoid",
+      "sha256": "920ed492db374076fa80352dd8bd2149fcc13298fa9fc26c1260acf1b183083b"
+    },
+    {
+      "id": "cast_07",
+      "kind": "humanoid",
+      "sha256": "d3eda56071e7eafee4bade565a04bc6a5f8b84d4b45a5c1451ec073f4a12e1cb"
+    },
+    {
+      "id": "cast_08",
+      "kind": "humanoid",
+      "sha256": "da3525ab86c25be11332a10f8e991f3ea6a18357a78c9fb2d6c3d498eda8e929"
+    },
+    {
+      "id": "cast_09",
+      "kind": "humanoid",
+      "sha256": "7841c02e6c4607e615361851db7a7ee12b07f439f99536c47dafef2603ee617d"
+    },
+    {
+      "id": "cast_10",
+      "kind": "humanoid",
+      "sha256": "2cb987827f331787707a8a07841bd0bee2e69f8b7abd313d215012e7db0bc88c"
+    },
+    {
+      "id": "cast_11",
+      "kind": "humanoid",
+      "sha256": "448c1cf9c2a3253d1cec3f4b15561e21a8657cdd690346135398c17e25ced121"
+    },
+    {
+      "id": "cast_12",
+      "kind": "humanoid",
+      "sha256": "d27eaa68f0a0f1fa6319b47d6f008663f8474be257501ffb36908a4463783fa2"
+    },
+    {
+      "id": "cast_13",
+      "kind": "humanoid",
+      "sha256": "241ca2eeb61b69fee402bdc01a00b5a164bc8799356144ebee767acebaaff187"
+    },
+    {
+      "id": "cast_14",
+      "kind": "humanoid",
+      "sha256": "2faf3bf812c46359fcb7b529304962e04f207405a695fd74aef824271228f0c2"
+    },
+    {
+      "id": "cast_15",
+      "kind": "humanoid",
+      "sha256": "1c02765a55b33950060fbaec95b391faaf15835c97c48d93e994663a73e2be4f"
+    },
+    {
+      "id": "cast_16",
+      "kind": "humanoid",
+      "sha256": "b6b221fbe263df08ce06ab281faae5cc31b008c4cc9b5726cf1e60d1cb642ea4"
+    }
+  ]
+}

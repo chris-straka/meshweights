@@ -265,6 +265,7 @@ From the older corpus (on the benchmark worker; not rerun on 2026-12-11):
   - What: the next 8 or more generated characters, raw, listed by kind with sha256s before anyone runs `check` on them; files stay outside the repo. `bench/cast_today.py` takes them as `"set": "held_out"`.
   - Gate: a change to `fix` or to a line is scored on them once, beside the tuning set.
   - Who: Fable. Needs: none.
+  - Done 2026-12-19: 16 raw clothed humanoid rigs (`cast_01`..`cast_16`, 56 joints, 4,412 to 7,598 verts) frozen before any `check` ran on them. None was in the 2026-12-11 manifest and each is a distinct mesh from its character's scored version (chosen on file identity and vertex count, not on any score). Fleet data set `meshweights-cast-heldout` on f, y8 and z; repo list `bench/cast_held_out.json` has id, kind, sha256 only. Per-machine `cast_today.py` manifests sit outside the repo (`~/rigwork/meshweights_cast_heldout/manifest.json`). Score once.
 - **meshweights-13. Cloth on the arms.**
   - Why: after the leg rules, the largest findings left on today's cast are wide sleeves (stretch on forearms, 500 to 1,200 cm² a sleeve on two robed rigs) and shoulder capes (upper arm "volume" and "not following").
   - What: the garment cuts of `garment.rs` across each arm (a sleeve is a cut far wider than the arm's own tube at the wrist; a cape is skin beside the arm), judged like leg cloth: by the arm coming through it and by its own stretch.
