@@ -263,7 +263,7 @@ impl Ctx {
     /// Whether a vertex is cloth round the legs (`garment::legs`) that
     /// the legs or the trunk hold: a skirt, a robe, a coat tail. A hand
     /// hanging beside a thigh is beside the legs too, and is no cloth.
-    pub fn cloth(&self, model: &Model, v: usize) -> bool {
+    pub fn leg_cloth(&self, model: &Model, v: usize) -> bool {
         use crate::anatomy::Group;
         if self.garment.wrap[v] == crate::garment::Wrap::Own {
             return false;
@@ -274,6 +274,46 @@ impl Ctx {
             Some(Group::Limb(n)) => n.starts_with("leg."),
             _ => false,
         }
+    }
+
+    /// Which arm side (0 left, 1 right) a vertex is cloth round
+    /// (`garment::legs` reads the arms too): a wide sleeve round that arm,
+    /// or a shoulder cape beside it and held by the chest. The surface
+    /// must be in that arm's region (not its hand) or the trunk's (not
+    /// the hips), so a loop beside one arm never reads skin on the other
+    /// arm, a hand, or the hips as cloth.
+    pub fn arm_cloth(&self, model: &Model, v: usize) -> Option<usize> {
+        use crate::anatomy::Group;
+        if self.garment.arm_wrap.get(v).copied().unwrap_or_default() == crate::garment::ArmWrap::Own {
+            return None;
+        }
+        let side = self.garment.arm_cloth_side(v)?;
+        let j = self.region_bone[self.vregion[v] as usize]?;
+        let sk = &model.skel;
+        let an = &sk.anatomy;
+        let group = an.group.get(crate::helpers::owner(sk, j))?;
+        match group {
+            Group::Torso => (an.roles.get("hips").is_none_or(|hs| !hs.contains(&j))).then_some(side),
+            Group::Limb(n) if n == if side == 0 { "arm.L" } else { "arm.R" } => {
+                // A hand or finger is never a sleeve or cape.
+                let hand = an.roles.get(if side == 0 { "hand.L" } else { "hand.R" }).and_then(|h| h.first()).copied();
+                let mut x = Some(j);
+                while let Some(q) = x {
+                    if Some(q) == hand {
+                        return None;
+                    }
+                    x = sk.jparent[q];
+                }
+                Some(side)
+            }
+            _ => None,
+        }
+    }
+
+    /// Any cloth: round the legs or the arms. What is behind cloth is the
+    /// limb moving under it, so cloth has no thickness of its own to lose.
+    pub fn cloth(&self, model: &Model, v: usize) -> bool {
+        self.leg_cloth(model, v) || self.arm_cloth(model, v).is_some()
     }
 
     pub fn with_poses(&self, model: &Model, poses: Vec<Pose>) -> Ctx {

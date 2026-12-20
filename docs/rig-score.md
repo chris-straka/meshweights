@@ -651,8 +651,8 @@ the failing area):
 
 Limits of this run:
 
-- The cloth rules cover the legs. Sleeves and capes are still judged as
-  arm skin.
+- The cloth rules cover the legs in this run (arms were added on
+  2026-12-20, below). Sleeves and capes were judged as arm skin then.
 - The six clips are the hero's combat clips. What the cast plays (stand,
   walk, kneel, sit, point, lie) was looked at in pictures, not measured.
 - The older corpus on the benchmark worker (`cast_01`..`cast_10`,
@@ -669,6 +669,79 @@ Limits of this run:
   passes (failing findings 4 → 0, exit 1 → 0). Re-recorded on macOS
   arm64; the Linux file and `all.txt` still hold the old hashes for that
   one case until it is recorded there.
+
+## Cloth on the arms (2026-12-20, `meshweights-13`)
+
+The leg cloth rules left wide sleeves and shoulder capes judged as arm
+skin: a sleeve's fold read as the forearm collapsing, and a cape's weight
+on the arm read as the arm not following. `garment::legs` now cuts across
+each arm too, at 80 levels from the shoulder joint to the wrist. A closed
+cut round that arm (not the trunk) is a **sleeve** when its radius is at
+least 2x the arm's own tube at the wrist; a cut beside the arm (round
+neither the arm nor the trunk) where the arm has its own tube is
+**beside** the arm (a shoulder cape). The wrist tube is the widest closed
+cut round the arm over the last tenth before the wrist, so a stray tiny
+loop does not shrink it, a flared cuff widens it (a snug sleeve is not a
+wide one), and a narrowing hand does not enter it. The arm's own tube at
+a level is the narrowest arm-round loop at least half the wrist radius;
+a loop that is the arm's only closed cut stays the arm's own skin (an
+ambiguous wide loop is a conservative failure, not cloth).
+
+Cloth on an arm may blend that arm's own bones and the chest (not the
+other arm, the hips or the head), is skipped by `not_following` and
+`volume` like leg cloth, and is judged by the arm coming through it
+(cloth ends deep inside the arm's own tube, reported as `cloth over the
+...` with the arm coming through) and by its own stretch. Cloth that is
+the arm's own surface (within 1.15x its own tube at rest) has no inner
+arm to pass through and skips that check.
+
+Controls (`rust/core/tests/garment.rs`, 12 tests): a wide sleeve on the
+correct arm is cloth and passes; the same mesh bound to the other arm
+stays failing (`wrong_bone`); a shoulder cape is beside-cloth and, held
+by the chest over the shoulder with the upper arm below, passes; a cape
+the raised arm comes through is `not_following`; a tight bare arm is not
+cloth; the wrist tube reads the skin, ignores a stray tiny loop and a
+hand, and widens for a flared cuff; a sleeve split at the elbow still
+tears. `bench/fix_golden.sh --check` is unchanged (105 lines); full cargo
+gates are green.
+
+**Tuning set comparison** (26 tuning rigs; old binary from main versus
+this work, same poses and hero clips; means per rig):
+
+| measure | old mean | new mean | cut of the sum | better / same / worse |
+|---|---:|---:|---:|---:|
+| clips tears % | 1.85 | 1.75 | 5% | 3 / 19 / 4 |
+| poses tears % | 2.60 | 2.59 | 1% | 5 / 16 / 5 |
+| clips torn cm² | 21.77 | 25.58 | -18% | 1 / 24 / 1 |
+| poses torn cm² | 31.24 | 35.52 | -14% | 2 / 23 / 1 |
+| clips stretched cm² | 817 | 857 | -5% | 2 / 22 / 2 |
+| poses stretched cm² | 1,351 | 1,360 | -1% | 4 / 19 / 3 |
+
+The change is small on the tuning set and slightly negative on torn and
+stretched skin, driven by one rig (`t01`): its old fix took a tear-smooth
+repair on the left upper arm/sleeve that the new cloth rule no longer
+calls for, so clips torn rose 47 → 154 cm² and poses torn 85 → 222 cm²
+(old → new fixed). Conservative failures remain: `t14`'s right forearm
+still reports 210 cm² `wrong_bone` moving with the hips, because sleeve
+cloth may follow the chest and its arm's bones, not the hips; `t10`'s
+single ~100 mm upper-arm cut against a 17 mm wrist stays own skin (no
+inner tube to compare against).
+
+**Frozen held-out set, single final evaluation** (`meshweights-12`'s 16
+raw clothed humanoids, scored once with the final binary):
+
+| measure | raw mean | fixed mean | cut of the sum | better / same / worse |
+|---|---:|---:|---:|---:|
+| clips tears % | 4.51 | 3.31 | 27% | 8 / 5 / 3 |
+| poses tears % | 8.20 | 5.35 | 35% | 15 / 1 / 0 |
+| clips torn cm² | 555 | 431 | 22% | 6 / 7 / 3 |
+| poses torn cm² | 784 | 459 | 41% | 12 / 3 / 1 |
+| clips stretched cm² | 3,696 | 2,507 | 32% | 10 / 4 / 2 |
+| poses stretched cm² | 3,857 | 3,028 | 21% | 11 / 2 / 3 |
+
+One held-out rig (`cast_01`) has more clips tears after fix (14.55 →
+17.58%); no rig has more poses tears. No old-binary baseline was run on
+the frozen 16 (it was scored once, as frozen).
 
 ## Known limits
 

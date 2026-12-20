@@ -71,8 +71,8 @@ with the frame where it is worst: `wrong_bone` (a part moving with a bone
 of another limb, or the torso with a forearm, hand, shin or foot),
 `not_following` (mid-limb skin held back by a bone off the limb; skin with
 other skin between it and the limb's bone, such as the flank beside a
-hanging arm, is not the limb's; also cloth round the legs that a leg
-comes through, reported as `cloth over the ...`),
+hanging arm, is not the limb's; also cloth round the legs or arms that a
+limb comes through, reported as `cloth over the ...`),
 `stiff_bends` (a belt, buckle, pouch or plate bending), `adrift` (a small
 loose part, such as a lace's bow, coming away from what it sits on),
 `face_lags` (skin of the face more than 2.5 cm from where the head bone
@@ -85,7 +85,11 @@ to a 1.75 m body scale. A skirt, robe or coat tail (skin that goes round
 both legs, or hangs beside them) is cloth: blending both thighs and the
 hips there is not a wrong bone and hanging from the hips is not "not
 following"; it is judged by the leg coming through it and by its own
-stretch. Bones a rig leaves without weight (the legs under a robe bound
+stretch. A wide sleeve round an arm, or a shoulder cape hanging beside it
+(the arm's own tube at the wrist, read over the last tenth before it; not
+a sleeve when within twice its radius), is cloth too: it may blend that
+arm's own bones and the chest, never the other arm, and is judged by the
+arm coming through it and by its own stretch. Bones a rig leaves without weight (the legs under a robe bound
 to the spine) are not part of the body: nothing is measured against them
 and `fix` binds nothing to them. The clips are the file's own embedded animation
 clips (if present), or `--motion character.glb`'s clips put on the rig by
