@@ -895,3 +895,36 @@ fn tail_root_blending_the_trunk_is_not_wrong_bone_but_a_leg_on_it_is() {
     let leg = check(build(false, true));
     assert!(leg.iter().any(|s| s.contains("moves with the left thigh")), "tail skin on the back leg reads as {leg:?}");
 }
+
+/// The legged class's trunk (`spine*`) is posed by named-direction bends
+/// (20 degrees, the quadruped preset's own), not by generic()'s arbitrary
+/// perpendicular +-45: on the 12 dev artist animals those +-45 trunk poses
+/// were 40,511 of 82,523 cm2 of pose tears. Every *other* weighted bone off
+/// the legs keeps its +-45 stress pose (deep_55_to_107 pins that).
+#[test]
+fn legged_trunk_is_posed_by_named_bends_not_generic_45() {
+    let path = temp_path("winged_legged_trunk.glb");
+    // Reuse the 64-bone legged fixture from the deep test by building a
+    // minimal 6-legged hexapod (Body::Legged) with a single body bone.
+    let f = hexapod_fixture("ht_");
+    std::fs::write(&path, to_glb(&f).to_bytes()).unwrap();
+    let checked = check_full(&path, &CtxOpts::default(), &MotionSpec::default()).unwrap();
+    assert_eq!(checked.model.skel.anatomy.body, Body::Legged);
+    let trunk: Vec<usize> = checked.model.skel.anatomy.roles.get("spine*").cloned().unwrap_or_default();
+    assert!(!trunk.is_empty(), "no spine* role on the hexapod");
+    // No pose moves a trunk joint by +-45 any more.
+    for p in &checked.ctx.poses {
+        for &(j, _, rad) in &p.moves {
+            if trunk.contains(&j) {
+                assert!(
+                    (rad.to_degrees().abs() - 45.0).abs() > 1.0 && rad.to_degrees().abs() <= 20.0 + 1e-6,
+                    "trunk pose {} still moves joint {j} by {:.1} deg",
+                    p.name,
+                    rad.to_degrees()
+                );
+            }
+        }
+    }
+    let named: Vec<&str> = checked.ctx.poses.iter().map(|p| p.name.as_str()).filter(|n| n.starts_with("trunk_")).collect();
+    assert!(named.len() >= 4, "no named trunk poses: {named:?}");
+}

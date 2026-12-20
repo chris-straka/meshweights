@@ -294,6 +294,28 @@ pins the full range). Any ROM change for legged bodies has to be derived
 on this dev set, keep that stress test, and then be shown on a real
 `creature_calib.py` run before it replaces ±45°.
 
+**Done 2026-12-19: legged trunk posed by named bends.** Derived on the
+12 dev artist animals, where the ±45° generic poses on the legged
+class's single trunk bone are the largest single share of pose tears.
+`poses.rs` `default_poses` now poses the legged class's `spine*` with
+named-direction bends (up / down / side / twist at 20°, the quadruped
+preset's own directions) instead of `generic()`'s arbitrary perpendicular ±45°;
+every other bone off the legs keeps its ±45° stress pose, and
+`creature_clips.rs` `legged_trunk_is_posed_by_named_bends_not_generic_45`
+pins both (fails on the old code: a trunk joint at 45°).
+
+Dev artist animals, before -> after (`weights check --json`, poses
+tears %): spider 16.68 -> 13.19, trex 8.24 -> 4.12, velociraptor
+6.12 -> 4.10; the other nine unchanged. Dev-set 12-animal median poses
+4.02 -> 3.97; `--require-raw` run (`creature_calib.py`, 12 dev artists
++ 5 raw bench creatures) still fails separation — artists 3.97 / 6.27
+(poses / clips) vs generated-before 1.08 / 2.60 — and two of the five
+raw inputs still read pre-fixed.
+
+Held-out artist animals (scored once, 12): median poses 1.43, clips
+1.00 (`bee_dense` 29.97 / 72.32 still dominates; the legged trunk change
+does not touch it).
+
 #### Creature anatomy fixes (2026-12-19)
 
 Three anatomy reads on hand-made creature rigs were wrong, and the

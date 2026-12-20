@@ -125,8 +125,11 @@ and 2.19% -> 1.00%, none worse. Next:
    now sit below the 3 held-out generated creatures (median 3.67%), but
    the dev generated creatures are pre-fixed. On the dev set the legged
    class's ±45° generic poses on its single trunk bone (`Body` / `Thorax`
-   / `Abdomen`) are 40,511 of 82,523 cm² of artist pose tears
-   (`docs/rig-score.md`).
+   / `Abdomen`) are 40,511 of 82,523 cm² of artist pose tears; the
+   legged trunk is now posed by named-direction bends at 20°, dev
+   spider 16.68 → 13.19, trex 8.24 → 4.12, velociraptor 6.12 → 4.10,
+   held-out median 1.43 / 1.00 (poses / clips). Separation still fails
+   against the 1.08 / 2.60 raw generated creatures (`docs/rig-score.md`).
 2. **Raw pre-`fix` generated creatures:** run `creature_calib.py
    --require-raw` on un-fixed auto-rigged creatures so `fix` makes visible
    claims. Done 2026-12-19 on the 5 dev bench creatures' raw route inputs

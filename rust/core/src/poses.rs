@@ -712,8 +712,51 @@ pub fn default_poses(model: &Model, user: Option<&PoseSet>, clips: bool) -> (Ske
             let legs: Vec<usize> =
                 model.skel.anatomy.roles.iter().filter(|(k, _)| k.starts_with("leg")).flat_map(|(_, v)| v.clone()).collect();
             let on_leg = |j: usize| legs.iter().any(|&l| model.skel.anatomy.group[j] == model.skel.anatomy.group[l]);
-            p.extend(generic(model).into_iter().filter(|g| g.moves.iter().all(|m| !on_leg(m.0))));
-            (p, s)
+            // The legged class's trunk (`spine*`: one body bone on a spider, a
+            // trex or a raptor) gets the quadruped preset's named-direction
+            // trunk bends (20-25 degrees) instead of generic()'s arbitrary
+            // perpendicular +-45: on the 12 dev artist animals those +-45
+            // trunk poses were 40,511 of 82,523 cm2 of pose tears (spider
+            // 24,323; trex 11,520; velociraptor 4,668). Every other bone
+            // keeps its +-45 stress pose (`creature_clips.rs`).
+            let trunk: Vec<usize> = model.skel.anatomy.roles.get("spine*").cloned().unwrap_or_default();
+            let on_trunk = |j: usize| trunk.contains(&j);
+            p.extend(generic(model).into_iter().filter(|g| g.moves.iter().all(|m| !on_leg(m.0) && !on_trunk(m.0))));
+            if !trunk.is_empty() {
+                let trunk_set = PoseSet {
+                    name: "legged trunk".into(),
+                    frame: None,
+                    poses: vec![
+                        PoseSpec {
+                            name: "trunk_up".into(),
+                            mirror: false,
+                            moves: vec![Move { bone: "spine*".into(), motion: Motion::Bend(Dir::Up, 20.0) }],
+                        },
+                        PoseSpec {
+                            name: "trunk_down".into(),
+                            mirror: false,
+                            moves: vec![Move { bone: "spine*".into(), motion: Motion::Bend(Dir::Down, 20.0) }],
+                        },
+                        PoseSpec {
+                            name: "trunk_side".into(),
+                            mirror: true,
+                            moves: vec![Move { bone: "spine*".into(), motion: Motion::Bend(Dir::Left, 20.0) }],
+                        },
+                        PoseSpec {
+                            name: "trunk_twist".into(),
+                            mirror: false,
+                            moves: vec![Move { bone: "spine*".into(), motion: Motion::Twist(20.0) }],
+                        },
+                    ],
+                };
+                let (tp, ts) = resolve_report(&trunk_set, &model.skel);
+                p.extend(tp);
+                let mut skipped = s;
+                skipped.extend(ts);
+                (p, skipped)
+            } else {
+                (p, s)
+            }
         }
         (None, SkelClass::Custom) => (generic(model), Vec::new()),
     };
