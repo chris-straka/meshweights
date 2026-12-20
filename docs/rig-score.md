@@ -233,6 +233,67 @@ tears most. Tests pin each (`creature_clips.rs`
 `deep_55_to_107_bone_creatures_keep_the_full_45_degree_generic_rom`,
 `tests/blind.rs` `planted_swap_is_one_role_pair_at_its_worst_tearing_frame`).
 
+#### Creature arithmetic on the dev set: raw pre-fix generated creatures (2026-12-19)
+
+`bench/creature_calib.py --require-raw` now runs the whole dev set to
+completion (12 dev artist animals + the 5 dev bench creatures, raw
+pre-`fix` rigs taken from the creature route's own inputs). Medians
+(poses / clips tears %):
+
+| group | poses | clips |
+|---|---:|---:|
+| dev artists (12) | 4.02 | 6.27 |
+| generated, before fix (5) | 1.08 | 2.60 |
+| generated, after fix (5) | 0.26 | 0.00 |
+
+0 of 5 generated worsen. Two of the five raw inputs are flagged
+pre-fixed by the detector (`shadow_beast` 1,191 verts changed, 0
+distinct blind claims; `upriver_rooted` 0 verts changed — that raw rig
+is already clean, 0.00% on poses), so the `--require-raw` verdict is
+still FAIL and the pose/clip **separation fails**: the artists read
+higher (4.02 / 6.27) than the generated creatures (1.08 / 2.60).
+
+Two defects in the blind planted case had blocked this run; both are
+fixed and pinned by unit tests (`blind::tests`):
+
+- `planted_bad` took the largest failing finding of the swapped rig.
+  A weight-only `bleed` finding reads the same in every pose and votes
+  for the rest pose; on `upriver_rooted` a bleed tied a `wrong_bone`
+  for the largest area and won the tie, so the planted picture was
+  pixel-identical to the good one (RMSE 0.00; gk refuses < 5).
+  `planted_frame` now uses the finding's worst pose, or the frame where
+  the swap moves that skin most when the worst pose does not move it.
+- `blind_colors` dimmed the character's own paint onto the dark
+  backdrop; raw generated route outputs carry a near-black base-colour
+  texture (mean luma 0.07), leaving charcoal on charcoal. Dimmed
+  colours are now lifted to a mid-grey mean when below 0.35; bright
+  paints are unchanged.
+
+Planted cell RMSE (good vs swapped, gate gk > 5): abyss_horned
+1.84 → 9.41, lurker 2.59 → 6.60, shadow_beast 2.27 → 9.49,
+upriver_rooted 0.00 → 5.40.
+
+#### Dev-set shape of the separation gap (2026-12-19)
+
+Where the 12 dev artists' pose tears sit (cm², same checker):
+
+| animal | ±45° generic poses | legged 30° legs | class presets |
+|---|---:|---:|---:|
+| spider | 24,323 | 15,882 | 0 |
+| trex | 11,520 | 0 | 387 |
+| velociraptor | 4,668 | 640 | 0 |
+| rat | 0 | 0 | 18,752 |
+| apatosaurus | 0 | 0 | 7,661 |
+| cow | 0 | 0 | 5,520 |
+
+The legged class's ±45° per-bone generic poses on the single trunk bone
+(`Body` / `Thorax` / `Abdomen`) are 40,511 of 82,523 cm² across the
+twelve. Softening that range of motion was tried on 2026-11-22..24 and
+undone (it hid tears, `deep_55_to_107_bone_creatures_keep_the_full_45_degree_generic_rom`
+pins the full range). Any ROM change for legged bodies has to be derived
+on this dev set, keep that stress test, and then be shown on a real
+`creature_calib.py` run before it replaces ±45°.
+
 #### Creature anatomy fixes (2026-12-19)
 
 Three anatomy reads on hand-made creature rigs were wrong, and the

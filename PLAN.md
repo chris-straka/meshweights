@@ -123,10 +123,18 @@ and 2.19% -> 1.00%, none worse. Next:
    run before it replaces the ±45° default; the held-out sets score it
    once. Still open: the 12 held-out artist animals' poses (median 1.50%)
    now sit below the 3 held-out generated creatures (median 3.67%), but
-   the dev generated creatures are pre-fixed.
+   the dev generated creatures are pre-fixed. On the dev set the legged
+   class's ±45° generic poses on its single trunk bone (`Body` / `Thorax`
+   / `Abdomen`) are 40,511 of 82,523 cm² of artist pose tears
+   (`docs/rig-score.md`).
 2. **Raw pre-`fix` generated creatures:** run `creature_calib.py
    --require-raw` on un-fixed auto-rigged creatures so `fix` makes visible
-   claims.
+   claims. Done 2026-12-19 on the 5 dev bench creatures' raw route inputs
+   (fixed two blind planted-case defects that blocked it: frame choice and
+   dark-paint lift). Medians: artists 4.02 / 6.27 % (poses / clips) >=
+   generated before 1.08 / 2.60 %, so separation FAILS; two of the five
+   raw inputs still read pre-fixed by the detector (`shadow_beast` 1,191
+   verts changed and 0 distinct claims, `upriver_rooted` 0 verts changed).
 3. **Planted swaps the judge can see:** the planted case stays one mirrored
    role pair at its worst tearing frame; where the judge misses it, report
    that as a finding rather than choosing a frame that makes it easier.
