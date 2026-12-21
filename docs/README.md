@@ -11,6 +11,14 @@ Standalone, engine-agnostic skin-weight QA and repair for rigged character and c
 | [`blind.md`](blind.md) | Same-frame game-camera blind pair protocol (`blind` / `blind-score`), control & planted-swap gates, score retirement |
 | [`pick-and-bands.md`](pick-and-bands.md) | Exact branch-and-bound region picking (`pick.rs`) and metric limb-radius repair bands |
 
+## Research notes
+
+Index: [`research/README.md`](research/README.md)
+
+| Date | Note | Focus |
+| --- | --- | --- |
+| 2026-12-21 | [`pis-2026-12-21.md`](research/pis-2026-12-21.md) | PIS (NeurIPS 2026, MIT): training-free pose-interpolation smoothness refiner for LBS weights; candidate for `fix --method optimize`-style repair |
+
 ## Creature calibration status
 
 The creature gate (`bench/creature_calib.py --score`) is **FAIL** on its last real run (2026-11-20); the default range of motion is ±45° per weighted bone for bodies without a preset, and the blind planted case is one mirrored role pair at its worst tearing frame. Raw pre-`fix` enforcement (`--require-raw`) and opt-in gait clips (`--gait`) exist. Held-out sets score a change once and are never used to tune it. See [`rig-score.md`](rig-score.md#creature-calibration-benchcreature_calibpy) and [`blind.md`](blind.md).
