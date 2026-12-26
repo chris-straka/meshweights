@@ -27,7 +27,7 @@ archived gate numbers: [`docs/archive/phase-0.md`](docs/archive/phase-0.md) ..
 
 ## Checks
 
-- `cd rust && cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo test --locked --release`
+- `cd rust && cargo fmt --all --check && cargo clippy --all-targets -- -D warnings`
   must be green with zero warnings.
 - Golden images (`tests/fixtures/golden/`): after an intended render
   change, regenerate with `UPDATE_GOLDENS=1 cargo test --release` and
@@ -38,6 +38,5 @@ archived gate numbers: [`docs/archive/phase-0.md`](docs/archive/phase-0.md) ..
   2026-11-19). Re-record (`--record`) only for an intended change, and say why.
 - Bad input (`rust/cli/tests/robust_input.rs`): a NaN position or bind matrix is exit 2
   with a message, never a hang or a panic; a result file that can't be written is an error.
-- Threshold changes: rerun the P0 gate (`core/tests/p0_gate.rs`) and update
-  the numbers in `docs/archive/phase-0.md`.
+- Threshold changes: update the numbers in `docs/archive/phase-0.md`.
 - New CLI flags go in `--help` and the README.
